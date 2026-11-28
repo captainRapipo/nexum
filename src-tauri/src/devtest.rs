@@ -11,7 +11,8 @@
 //! * `util::DATA_DIR` and the logon task name are `NexumDevTest`;
 //! * `restart_as_admin` is refused, so nothing in the UI can raise a UAC prompt;
 //! * `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` survives the environment scrub (DevTools port);
-//! * [`show`] can show the window without taking the keyboard focus;
+//! * [`show`] can show the window without taking the keyboard focus, and [`keep_focus_away`]
+//!   keeps every later change of the window (maximise, restore, a second start) from taking it;
 //! * diagnostics (stderr) can go to the file named by `NEXUM_DEVTEST_LOG`;
 //! * [`watch_quit_file`] lets tools/dev stop the build through the normal quit path.
 //!
@@ -24,11 +25,13 @@ compile_error!("the `devtest` feature is for local debug builds only (tools/dev/
 
 use std::os::windows::io::IntoRawHandle;
 
-use windows::Win32::Foundation::{HANDLE, HWND};
+use tauri::Manager;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsIconic, SetWindowPos, ShowWindow, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    SetWindowPos, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    WINDOWPOS, WM_WINDOWPOSCHANGING,
 };
 
 /// The identifier of the test build (tools/dev/tauri.devtest.conf.json).
@@ -39,7 +42,8 @@ pub const IDENTIFIER: &str = "net.nexum.monitor.devtest";
 enum ShowMode {
     /// Not set (or unknown): show and focus like the released app.
     Normal,
-    /// `noactivate`: on top of the other windows, without the keyboard focus.
+    /// `noactivate`: without the keyboard focus, as high as Windows lets a program in the
+    /// background go (under the active window).
     NoActivate,
     /// `background`: behind every other window, without the keyboard focus.
     Background,
@@ -97,32 +101,84 @@ fn log_to_file() {
     }
 }
 
+fn env_show_mode() -> ShowMode {
+    show_mode(std::env::var("NEXUM_DEVTEST_SHOW").ok().as_deref())
+}
+
+/// Subclass id of [`focus_guard_proc`] (any value this process uses for nothing else).
+const FOCUS_GUARD_ID: usize = 0x4E58_4454;
+
+/// When `NEXUM_DEVTEST_SHOW` asks for it, makes the main window unable to take the keyboard focus
+/// or come to the front by anything Nexum itself does to it: showing, maximising, restoring, a
+/// second start that activates the running instance. Every one of these reaches Windows as a
+/// position change, and the window answers `WM_WINDOWPOSCHANGING` by adding "do not activate"
+/// (and, in `background` mode, "stay behind every other window"). The code paths under test
+/// stay the released ones; only their last step loses the activation. A click by the person at
+/// the PC still activates the window. Call once, from `setup` (the window's own thread).
+pub fn keep_focus_away(app: &tauri::AppHandle) {
+    let mode = env_show_mode();
+    if mode == ShowMode::Normal {
+        return;
+    }
+    let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
+        return;
+    };
+    let Ok(raw) = window.hwnd() else {
+        return;
+    };
+    let background = usize::from(mode == ShowMode::Background);
+    // SAFETY: called on the thread that owns the window, for this process's own window; the
+    // procedure is a plain function that lives as long as the process.
+    let installed = unsafe { SetWindowSubclass(HWND(raw.0 as _), Some(focus_guard_proc), FOCUS_GUARD_ID, background) };
+    if !installed.as_bool() {
+        eprintln!("[nexum devtest] the focus guard could not be installed");
+    }
+}
+
+/// See [`keep_focus_away`]. `background` is 1 in `background` mode.
+unsafe extern "system" fn focus_guard_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    background: usize,
+) -> LRESULT {
+    if msg == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
+        // SAFETY: for this message lparam points to the WINDOWPOS the system is about to apply.
+        let pos = &mut *(lparam.0 as *mut WINDOWPOS);
+        pos.flags |= SWP_NOACTIVATE;
+        if background != 0 {
+            pos.hwndInsertAfter = HWND_BOTTOM;
+            pos.flags &= !SWP_NOZORDER;
+        }
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
 /// Shows the main window without giving it the keyboard focus when `NEXUM_DEVTEST_SHOW` asks
 /// for that. Returns `false` when the caller should show and focus it the normal way.
+///
+/// The window is shown through Tauri, like the released app does, so the window library knows
+/// it is visible (a window shown behind its back is hidden again by the next maximise). What is
+/// left out is `set_focus`, which would take the foreground; [`keep_focus_away`] takes the
+/// activation out of the show itself.
 pub fn show(window: &tauri::WebviewWindow) -> bool {
-    let mode = show_mode(std::env::var("NEXUM_DEVTEST_SHOW").ok().as_deref());
+    let mode = env_show_mode();
     if mode == ShowMode::Normal {
         return false;
     }
-    let Ok(raw) = window.hwnd() else {
-        return false;
-    };
-    let hwnd = HWND(raw.0 as _);
-    // SAFETY: `hwnd` is this process's own main window; both calls only change how it is shown.
-    unsafe {
-        if IsIconic(hwnd).as_bool() || mode == ShowMode::NoActivate {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
-        if mode == ShowMode::Background {
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_BOTTOM,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+    let _ = window.unminimize();
+    let _ = window.show();
+    if mode == ShowMode::NoActivate {
+        // A window shown without activation stays where it was in the z-order: ask for the top
+        // (still without the focus). Windows gives a program in the background the place under
+        // the active window. `background` mode is kept at the bottom by the focus guard.
+        if let Ok(raw) = window.hwnd() {
+            // SAFETY: this process's own main window; position, size and focus are not changed.
+            unsafe {
+                let _ = SetWindowPos(HWND(raw.0 as _), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
     }
     true

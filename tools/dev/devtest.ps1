@@ -15,6 +15,9 @@
   Commands:
     build     sidecar + frontend + NexumDevTest.exe (debug, no installer)
     start     start it without taking the focus, wait until the UI is ready
+              (-Minimized: started with --minimized, the window stays hidden in the tray)
+    again     start it a second time: the running instance shows its window (the path of the
+              tray's "Show Nexum" and of a second launch), the second process exits at once
     status    processes, window geometry and state, data folders (JSON)
     wait      wait until the UI is ready
     goto      open a view:            devtest.ps1 goto sensors
@@ -36,7 +39,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('build', 'start', 'status', 'wait', 'goto', 'shot', 'frame', 'eval', 'info', 'resize', 'capture', 'stop', 'clean', 'help')]
+  [ValidateSet('build', 'start', 'again', 'status', 'wait', 'goto', 'shot', 'frame', 'eval', 'info', 'resize', 'capture', 'stop', 'clean', 'help')]
   [string] $Command = 'help',
 
   # goto: view id. shot / frame: output file. eval: expression.
@@ -46,8 +49,9 @@ param(
   # DevTools port of the test build (127.0.0.1 only).
   [int] $Port = 9333,
 
-  # start: background = behind every other window, noactivate = on top but without the
-  # keyboard focus, normal = show and focus like the released app (takes the focus).
+  # start: background = behind every other window; noactivate = without the keyboard focus, as
+  # high as Windows lets a program in the background go (under the active window); normal = show
+  # and focus like the released app (takes the focus).
   [ValidateSet('background', 'noactivate', 'normal')]
   [string] $Show = 'background',
 
@@ -71,7 +75,11 @@ param(
   [int] $SettleMs = 3000,
 
   # build: reuse src-tauri/binaries and build/agent instead of publishing the sidecar again.
-  [switch] $SkipSidecar
+  [switch] $SkipSidecar,
+
+  # start / again: pass --minimized (start: the window stays hidden in the tray; again: a
+  # second launch with --minimized must leave the running instance as it is).
+  [switch] $Minimized
 )
 
 Set-StrictMode -Version Latest
@@ -515,7 +523,9 @@ switch ($Command) {
       # process inherits none of this script's handles (a caller that pipes this script's
       # output would otherwise wait for the test build to exit). The build writes its own
       # log file (NEXUM_DEVTEST_LOG).
-      $proc = Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe -Parent) -PassThru
+      $startArgs = @{ FilePath = $Exe; WorkingDirectory = (Split-Path $Exe -Parent); PassThru = $true }
+      if ($Minimized) { $startArgs.ArgumentList = '--minimized' }
+      $proc = Start-Process @startArgs
     } finally {
       foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
     }
@@ -536,12 +546,19 @@ switch ($Command) {
         throw "The test build exited at once (exit code $($proc.ExitCode); 64 = wrong identifier, 65 = elevated).`n$tail"
       }
       $hwnd = Get-MainWindow $proc.Id
-      if ($hwnd -ne [IntPtr]::Zero -and [NexumDevTest.Win32]::IsWindowVisible($hwnd)) { break }
+      if ($hwnd -ne [IntPtr]::Zero -and ($Minimized -or [NexumDevTest.Win32]::IsWindowVisible($hwnd))) { break }
       Start-Sleep -Milliseconds 5
     }
-    if ($hwnd -eq [IntPtr]::Zero -or -not [NexumDevTest.Win32]::IsWindowVisible($hwnd)) { throw "No visible Nexum window after 45 s. See status and $log." }
+    if ($Minimized) {
+      # Started minimized: the window exists and stays hidden (tray only). Give it two seconds
+      # to show up by mistake before saying so.
+      if ($hwnd -eq [IntPtr]::Zero) { throw "No Nexum window after 45 s. See status and $log." }
+      Start-Sleep -Milliseconds 2000
+      if ([NexumDevTest.Win32]::IsWindowVisible($hwnd)) { Write-Warning 'started with --minimized, but the window is visible.' }
+      else { Write-Step 'started minimized: the window exists and is hidden' }
+    } elseif ($hwnd -eq [IntPtr]::Zero -or -not [NexumDevTest.Win32]::IsWindowVisible($hwnd)) { throw "No visible Nexum window after 45 s. See status and $log." }
     $visibleAfterMs = [int]$clock.ElapsedMilliseconds
-    Write-Step "window visible after $visibleAfterMs ms"
+    if (-not $Minimized) { Write-Step "window visible after $visibleAfterMs ms" }
 
     if ($StartupFrames -gt 0) {
       $dir = if ($OutDir) { $OutDir } else { Join-Path $StateDir 'shots' }
@@ -561,6 +578,41 @@ switch ($Command) {
     Invoke-Cdp @('wait', '--timeout', '90000', '--settle', '1000') $Port -Quiet
     Write-Step "UI ready after $([int]$clock.ElapsedMilliseconds) ms"
     Get-Status | ConvertTo-Json -Depth 8
+  }
+
+  'again' {
+    # A second start of the same build. The single-instance key (it derives from the test
+    # identifier) hands the launch to the running instance, which shows its window: the same
+    # code path as the tray's "Show Nexum". The second process must exit by itself at once.
+    Assert-NotElevated
+    $state = Require-Running
+    [void](Assert-TestExe)
+    $saved = @{}
+    # The second process gets none of the rig's variables: it must not replace the log of the
+    # first one, and it never gets as far as a window.
+    foreach ($k in 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'NEXUM_DEVTEST_QUIT_FILE', 'NEXUM_DEVTEST_LOG', 'NEXUM_DEVTEST_SHOW') {
+      $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null)
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+      $startArgs = @{ FilePath = $Exe; WorkingDirectory = (Split-Path $Exe -Parent); PassThru = $true }
+      if ($Minimized) { $startArgs.ArgumentList = '--minimized' }
+      $second = Start-Process @startArgs
+    } finally {
+      foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    }
+    $exited = $second.WaitForExit(20000)
+    if (-not $exited) {
+      # It did not hand over: it is a second Nexum of ours. End it (by the id we just got).
+      Stop-Process -Id $second.Id -Force
+      [void]$second.WaitForExit(10000)
+    }
+    $ms = [int]$clock.ElapsedMilliseconds
+    Start-Sleep -Milliseconds 600
+    [ordered]@{
+      second = [ordered]@{ pid = $second.Id; exitedByItself = $exited; exitCode = if ($exited) { $second.ExitCode } else { $null }; ms = $ms; minimizedArgument = [bool]$Minimized }
+      first  = Get-Status
+    } | ConvertTo-Json -Depth 9
   }
 
   'status' {

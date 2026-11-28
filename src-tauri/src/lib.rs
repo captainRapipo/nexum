@@ -300,6 +300,9 @@ pub fn run() {
             let loaded = settings::init(&handle);
             #[cfg(feature = "devtest")]
             devtest::watch_quit_file(&handle);
+            // Before the window is shown for the first time (tools/dev: no focus is ever taken).
+            #[cfg(feature = "devtest")]
+            devtest::keep_focus_away(&handle);
 
             if let Err(e) = build_tray(&handle) {
                 eprintln!("[nexum] tray icon unavailable: {e}");

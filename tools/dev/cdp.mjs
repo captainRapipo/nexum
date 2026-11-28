@@ -11,6 +11,16 @@
 //   press <view>            like goto, without waiting (to watch a transition)
 //   shot <file.png>         screenshot of the page content as shown in the window
 //   eval <expression>       evaluate JavaScript in the page, print the JSON result
+//   click <css selector>    pointer press and release inside the page, at the centre of the element
+//   hover <css selector>    pointer move inside the page to the centre of the element
+//   dragmap [y,y,…]         what a press would do along horizontal lines of the page: move the
+//                           window (drag area), reach a control, or nothing
+//   draghandler             is Tauri's drag-area handler installed in the page?
+//   media <feature> <value> emulate a CSS media feature (forced-colors active | none)
+//
+// `click` and `hover` are events inside the WebView (Input.dispatchMouseEvent): the real pointer
+// does not move and no other window sees them. `click` refuses a point inside a window drag area:
+// a press there starts the system's move loop, which follows the REAL pointer until a real click.
 //
 // Needs Node 22 or newer (global WebSocket and fetch). No npm packages.
 
@@ -137,6 +147,74 @@ const clickRow = (label) => `(() => {
   return true;
 })()`;
 
+/**
+ * Tauri's own rule for "a press here moves the window" (tauri/src/window/scripts/drag.js, the
+ * version in src-tauri/Cargo.lock), as an expression prefix that defines isDrag(element).
+ */
+const DRAG_RULE = `
+  const CLICKABLE = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'LABEL', 'SUMMARY']);
+  const ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'checkbox', 'radio', 'switch', 'option']);
+  const clickable = (el) => CLICKABLE.has(el.tagName)
+    || (el.hasAttribute('contenteditable') && el.getAttribute('contenteditable') !== 'false')
+    || (el.hasAttribute('tabindex') && el.getAttribute('tabindex') !== '-1')
+    || ROLES.has(el.getAttribute('role'));
+  const pathOf = (el) => { const p = []; for (let n = el; n; n = n.parentNode || n.host) p.push(n); return p; };
+  const isDrag = (el) => {
+    const path = pathOf(el);
+    for (const n of path) {
+      if (!(n instanceof HTMLElement)) continue;
+      const a = n.getAttribute('data-tauri-drag-region');
+      if (clickable(n) && a === null) return false;
+      if (a === null) continue;
+      if (a === 'false') return false;
+      if (a === 'deep') return true;
+      if (a === '' || a === 'true') return n === path[0];
+    }
+    return false;
+  };
+  const control = (el) => { for (let n = el; n && n !== document.body; n = n.parentElement) if (n instanceof HTMLElement && clickable(n)) return n; return null; };
+  const nameOf = (el) => (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.textContent || '').trim().split(/\\s+/).join(' ').slice(0, 40) || el.tagName.toLowerCase();
+`;
+
+/** Centre of an element, and what a press at that point would hit. */
+const pointOf = (selector) => `(() => {
+  ${DRAG_RULE}
+  const el = document.querySelector(${JSON.stringify(selector)});
+  if (!el) return { error: 'no element matches ' + ${JSON.stringify(selector)} };
+  const r = el.getBoundingClientRect();
+  const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+  const top = document.elementFromPoint(x, y);
+  return {
+    x, y, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+    name: nameOf(el),
+    onTop: !!top && (top === el || el.contains(top)),
+    topElement: top ? top.tagName.toLowerCase() + (top.className && typeof top.className === 'string' ? '.' + top.className.split(' ')[0] : '') : null,
+    drag: !!top && isDrag(top),
+    disabled: el.matches(':disabled'),
+  };
+})()`;
+
+const dragMap = (ys) => `(() => {
+  ${DRAG_RULE}
+  const W = window.innerWidth;
+  const lines = {};
+  for (const y of ${JSON.stringify(ys)}) {
+    const runs = [];
+    for (let x = 1; x < W; x += 2) {
+      const el = document.elementFromPoint(x, y);
+      let what = 'nothing';
+      if (el) {
+        const c = control(el);
+        what = isDrag(el) ? 'DRAG' : c ? 'control: ' + nameOf(c) : 'no drag';
+      }
+      const last = runs[runs.length - 1];
+      if (last && last[2] === what) last[1] = x; else runs.push([x, x, what]);
+    }
+    lines['y=' + y] = runs.map(([a, b, w]) => a + '-' + b + '  ' + w);
+  }
+  return { viewport: [W, window.innerHeight], lines };
+})()`;
+
 const INFO = `(() => {
   const main = document.getElementById('nexum-main');
   const probe = document.createElement('div');
@@ -169,7 +247,7 @@ async function main() {
   const { opts, rest } = parseArgs(process.argv.slice(2));
   const [cmd, arg] = rest;
   if (!cmd || cmd === "help") {
-    console.log("commands: wait | info | views | goto <view> | press <view> | shot <file.png> | eval <expression>");
+    console.log("commands: wait | info | views | goto <view> | press <view> | shot <file.png> | eval <expression> | click <selector> | hover <selector> | dragmap [y,…] | draghandler | media <feature> [value]");
     return;
   }
   if (cmd === "views") {
@@ -206,6 +284,43 @@ async function main() {
     } else if (cmd === "eval") {
       if (arg == null) throw new Error("eval needs an expression");
       console.log(JSON.stringify(await c.evaluate(arg), null, 2));
+    } else if (cmd === "click" || cmd === "hover") {
+      if (!arg) throw new Error(`${cmd} needs a CSS selector`);
+      const at = await c.evaluate(pointOf(arg));
+      if (at.error) throw new Error(at.error);
+      if (cmd === "click") {
+        if (at.drag) throw new Error(`refused: the point is inside a window drag area (a press would start a move loop on the real pointer): ${JSON.stringify(at)}`);
+        if (!at.onTop) throw new Error(`refused: something else is on top of the element at its centre: ${JSON.stringify(at)}`);
+        if (at.disabled) throw new Error(`refused: the element is disabled: ${JSON.stringify(at)}`);
+      }
+      const mouse = (type, extra = {}) => c.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "none", pointerType: "mouse", ...extra });
+      await mouse("mouseMoved");
+      if (cmd === "click") {
+        await mouse("mousePressed", { button: "left", buttons: 1, clickCount: 1 });
+        await mouse("mouseReleased", { button: "left", buttons: 0, clickCount: 1 });
+      }
+      if (opts.settle) await sleep(opts.settle);
+      console.log(JSON.stringify(at));
+    } else if (cmd === "dragmap") {
+      const ys = (arg ?? "2,16,26,40,50,60").split(",").map(Number).filter(Number.isFinite);
+      console.log(JSON.stringify(await c.evaluate(dragMap(ys)), null, 2));
+    } else if (cmd === "draghandler") {
+      const doc = await c.send("Runtime.evaluate", { expression: "document" });
+      const { listeners } = await c.send("DOMDebugger.getEventListeners", { objectId: doc.result.objectId });
+      const down = listeners.filter((l) => l.type === "mousedown");
+      await c.send("Debugger.enable");
+      const tauri = [];
+      for (const l of down) {
+        const { scriptSource } = await c.send("Debugger.getScriptSource", { scriptId: l.scriptId });
+        if (/data-tauri-drag-region/.test(scriptSource) && /start_dragging/.test(scriptSource) && /internal_toggle_maximize/.test(scriptSource)) tauri.push(l);
+      }
+      await c.send("Debugger.disable");
+      console.log(JSON.stringify({ mousedownListenersOnDocument: down.length, tauriDragHandler: tauri.length === 1, useCapture: tauri[0]?.useCapture ?? null }));
+    } else if (cmd === "media") {
+      const value = rest[2];
+      if (!arg) throw new Error("media needs a feature and a value, e.g. media forced-colors active");
+      await c.send("Emulation.setEmulatedMedia", { features: value ? [{ name: arg, value }] : [] });
+      console.log(JSON.stringify({ feature: arg, value: value ?? null, matches: await c.evaluate(`matchMedia('(${arg}: ${value ?? "none"})').matches`) }));
     } else {
       throw new Error(`unknown command '${cmd}'`);
     }
