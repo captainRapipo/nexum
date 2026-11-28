@@ -195,49 +195,85 @@ internal static class SelfTest
 
         // Started without PawnIO; the owner installs 2.2.0.
         var w = new SensorDriverWatch(admin: true, At(true, false, null));
-        Check("watch.missing.unchanged", w.Step(false, null) is null);
-        Check("watch.install.firstReading", w.Step(true, v220) is null);
-        var found = w.Step(true, v220);
+        Check("watch.missing.unchanged", w.Step(false, null, false) is null);
+        Check("watch.install.firstReading", w.Step(true, v220, true) is null);
+        var found = w.Step(true, v220, true);
         Check("watch.install.announced", found is { Ok: true, Kind: "pawnio", Version: "2.2.0", Reason: null });
-        Check("watch.install.onceOnly", w.Step(true, v220) is null && w.Step(true, v220) is null);
+        Check("watch.install.onceOnly", w.Step(true, v220, true) is null && w.Step(true, v220, true) is null);
         // Removed again: announced once, after two readings.
-        Check("watch.removed.firstReading", w.Step(false, null) is null);
-        Check("watch.removed.announced", w.Step(false, null) is { Ok: false, Kind: "none", Reason: "missing" });
-        Check("watch.removed.onceOnly", w.Step(false, null) is null);
+        Check("watch.removed.firstReading", w.Step(false, null, false) is null);
+        Check("watch.removed.announced", w.Step(false, null, false) is { Ok: false, Kind: "none", Reason: "missing" });
+        Check("watch.removed.onceOnly", w.Step(false, null, false) is null);
 
         // A value seen once (an installer still writing) is never announced.
         var flap = new SensorDriverWatch(admin: true, At(true, false, null));
-        Check("watch.flap.1", flap.Step(true, v220) is null);
-        Check("watch.flap.2", flap.Step(false, null) is null);
-        Check("watch.flap.3", flap.Step(true, v220) is null);
-        Check("watch.flap.4", flap.Step(true, v220) is { Ok: true });
+        Check("watch.flap.1", flap.Step(true, v220, true) is null);
+        Check("watch.flap.2", flap.Step(false, null, false) is null);
+        Check("watch.flap.3", flap.Step(true, v220, true) is null);
+        Check("watch.flap.4", flap.Step(true, v220, true) is { Ok: true });
         // The version changes between two readings: the newer one needs its own second reading.
         var upg = new SensorDriverWatch(admin: true, At(true, false, null));
-        Check("watch.versionMoves.1", upg.Step(true, v210) is null);
-        Check("watch.versionMoves.2", upg.Step(true, v220) is null);
-        Check("watch.versionMoves.3", upg.Step(true, v220) is { Ok: true, Version: "2.2.0" });
+        Check("watch.versionMoves.1", upg.Step(true, v210, true) is null);
+        Check("watch.versionMoves.2", upg.Step(true, v220, true) is null);
+        Check("watch.versionMoves.3", upg.Step(true, v220, true) is { Ok: true, Version: "2.2.0" });
+
+        // The installer wrote the version before the driver was there: "not yet", however often it is
+        // read. Once the driver runs, two readings in a row announce it.
+        var early = new SensorDriverWatch(admin: true, At(true, false, null));
+        Check("watch.notLoaded.silent",
+            early.Step(true, v220, false) is null && early.Step(true, v220, false) is null && early.Step(true, v220, false) is null);
+        Check("watch.notLoaded.thenLoaded.first", early.Step(true, v220, true) is null);
+        Check("watch.notLoaded.thenLoaded.announced", early.Step(true, v220, true) is { Ok: true, Version: "2.2.0" });
+        // A reading without the driver between two readings with it starts the count again.
+        var gap = new SensorDriverWatch(admin: true, At(true, false, null));
+        gap.Step(true, v220, true);
+        Check("watch.notLoaded.breaksTheRun", gap.Step(true, v220, false) is null && gap.Step(true, v220, true) is null);
+        Check("watch.notLoaded.runCompletes", gap.Step(true, v220, true) is { Ok: true });
+        // An update whose new driver is not running (the old one could not be replaced): nothing.
+        var stuck = new SensorDriverWatch(admin: true, At(true, true, v204));
+        Check("watch.outdated.newVersionNotLoaded", stuck.Step(true, v220, false) is null && stuck.Step(true, v220, false) is null);
+        // Announced as usable, then the driver stops (a failed update, the service was stopped): the
+        // announcement is taken back with the status of the hello, and made again when it runs again.
+        var gone = new SensorDriverWatch(admin: true, At(true, false, null));
+        gone.Step(true, v220, true);
+        Check("watch.stopped.wasAnnounced", gone.Step(true, v220, true) is { Ok: true });
+        Check("watch.stopped.firstReading", gone.Step(true, v220, false) is null);
+        Check("watch.stopped.takenBack", gone.Step(true, v220, false) is { Ok: false, Kind: "none", Reason: "missing" });
+        Check("watch.stopped.onceOnly", gone.Step(true, v220, false) is null && gone.Step(true, v220, false) is null);
+        gone.Step(true, v220, true);
+        Check("watch.stopped.runsAgain", gone.Step(true, v220, true) is { Ok: true, Version: "2.2.0" });
+        var goneOld = new SensorDriverWatch(admin: true, At(true, true, v204));
+        goneOld.Step(true, v220, true);
+        goneOld.Step(true, v220, true);
+        goneOld.Step(true, v220, false);
+        Check("watch.stopped.backToHello", goneOld.Step(true, v220, false) is { Ok: false, Reason: "outdated", Version: "2.0.4" });
+
+        // A status that is not usable anyway does not wait for the driver.
+        var oldNotLoaded = new SensorDriverWatch(admin: true, At(true, false, null));
+        oldNotLoaded.Step(true, v204, false);
+        Check("watch.missingToOld.notLoaded", oldNotLoaded.Step(true, v204, false) is { Ok: false, Reason: "outdated" });
 
         // Started with an old PawnIO; an update to a usable version is announced as ok.
         var old = new SensorDriverWatch(admin: true, At(true, true, v204));
-        Check("watch.outdated.unchanged", old.Step(true, v204) is null && old.Step(true, v204) is null);
-        old.Step(true, v210);
-        Check("watch.outdated.updated", old.Step(true, v210) is { Ok: true, Version: "2.1.0" });
+        Check("watch.outdated.unchanged", old.Step(true, v204, true) is null && old.Step(true, v204, true) is null);
+        old.Step(true, v210, true);
+        Check("watch.outdated.updated", old.Step(true, v210, true) is { Ok: true, Version: "2.1.0" });
 
         // Missing, then an old version: a change, but not a usable driver.
         var stillOld = new SensorDriverWatch(admin: true, At(true, false, null));
-        stillOld.Step(true, v204);
-        Check("watch.missingToOld", stillOld.Step(true, v204) is { Ok: false, Reason: "outdated", Version: "2.0.4" });
+        stillOld.Step(true, v204, true);
+        Check("watch.missingToOld", stillOld.Step(true, v204, true) is { Ok: false, Reason: "outdated", Version: "2.0.4" });
 
         // Not elevated: PawnIO arriving never makes the status ok.
         var user = new SensorDriverWatch(admin: false, At(false, false, null));
-        user.Step(true, v220);
-        Check("watch.notElevated.neverOk", user.Step(true, v220) is { Ok: false, Reason: "notElevated" });
+        user.Step(true, v220, true);
+        Check("watch.notElevated.neverOk", user.Step(true, v220, true) is { Ok: false, Reason: "notElevated" });
 
         // A process that started ok or merely not elevated never announces anything.
         var fine = new SensorDriverWatch(admin: true, At(true, true, v220));
-        Check("watch.ok.silent", fine.Step(false, null) is null && fine.Step(false, null) is null);
+        Check("watch.ok.silent", fine.Step(false, null, false) is null && fine.Step(false, null, false) is null);
         var plain = new SensorDriverWatch(admin: false, At(false, true, v220));
-        Check("watch.notElevated.silent", plain.Step(false, null) is null && plain.Step(false, null) is null);
+        Check("watch.notElevated.silent", plain.Step(false, null, false) is null && plain.Step(false, null, false) is null);
 
         // The version rule shared with hello: major.minor.patch; absent or all zero = unknown.
         Eq("watch.version.four", Program.UsableVersion(new Version(2, 2, 0, 0))?.ToString(), "2.2.0");
@@ -259,6 +295,20 @@ internal static class SelfTest
         catch (Exception ex)
         {
             Check("watch.read.noThrow", false, ex.Message);
+        }
+
+        // The service status query: a service every Windows runs, a name that cannot exist, and PawnIO's
+        // own (whatever its state on this PC: the query must answer, not throw). Status queries only.
+        try
+        {
+            Eq("watch.service.running", NativeMethods.IsServiceRunning("RpcSs"), (bool?)true);
+            Eq("watch.service.absent", NativeMethods.IsServiceRunning("NexumNoSuchService"), (bool?)false);
+            bool driverRunning = SensorDriverWatch.ReadDriverRunning();
+            Program.Log($"selftest: sensor driver running: {driverRunning}");
+        }
+        catch (Exception ex)
+        {
+            Check("watch.service.noThrow", false, ex.Message);
         }
 
         // Wire shape.

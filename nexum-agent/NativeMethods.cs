@@ -72,6 +72,75 @@ internal static class NativeMethods
         return result;
     }
 
+    private const uint SC_MANAGER_CONNECT = 0x0001;
+    private const uint SERVICE_QUERY_STATUS = 0x0004;
+    private const uint SERVICE_RUNNING = 0x00000004;
+    private const int ERROR_SERVICE_DOES_NOT_EXIST = 1060;
+
+    /// <summary>
+    /// Whether the Windows service or kernel driver <paramref name="name"/> is running right now, as the
+    /// service control manager reports it (for a kernel driver: the driver is loaded). True = running,
+    /// false = it exists in any other state or does not exist, null = the state could not be read.
+    /// Query only: the manager is opened with <c>SC_MANAGER_CONNECT</c> and the service with
+    /// <c>SERVICE_QUERY_STATUS</c>, the rights every signed-in user has. Nothing is started, stopped or
+    /// changed, and the driver itself is never opened.
+    /// </summary>
+    public static bool? IsServiceRunning(string name)
+    {
+        IntPtr manager = OpenSCManagerW(null, null, SC_MANAGER_CONNECT);
+        if (manager == IntPtr.Zero) return null;
+        try
+        {
+            IntPtr service = OpenServiceW(manager, name, SERVICE_QUERY_STATUS);
+            if (service == IntPtr.Zero)
+            {
+                return Marshal.GetLastWin32Error() == ERROR_SERVICE_DOES_NOT_EXIST ? false : null;
+            }
+            try
+            {
+                return QueryServiceStatus(service, out var status) ? status.dwCurrentState == SERVICE_RUNNING : null;
+            }
+            finally
+            {
+                CloseServiceHandle(service);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(manager);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SERVICE_STATUS
+    {
+        public uint dwServiceType;
+        public uint dwCurrentState;
+        public uint dwControlsAccepted;
+        public uint dwWin32ExitCode;
+        public uint dwServiceSpecificExitCode;
+        public uint dwCheckPoint;
+        public uint dwWaitHint;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr OpenSCManagerW(string? machineName, string? databaseName, uint desiredAccess);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr OpenServiceW(IntPtr manager, string serviceName, uint desiredAccess);
+
+    [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryServiceStatus(IntPtr service, out SERVICE_STATUS status);
+
+    [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MEMORYSTATUSEX
     {

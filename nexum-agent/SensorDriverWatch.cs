@@ -14,9 +14,16 @@ namespace NexumAgent;
 /// <c>hello.sensorDriver</c> (<see cref="Program.BuildSensorDriver"/>): what it announces is exactly
 /// what a newly started process would report.</para>
 ///
-/// <para>Cheap by design: two registry reads per <see cref="PeriodMs"/>, no driver handle, no hardware
-/// lock, and only in a process that started without a usable driver for the reason
-/// <c>missing</c> or <c>outdated</c> (<see cref="Needed"/>).</para>
+/// <para>The registry value alone does not make a driver usable: PawnIO's installer writes it before
+/// the driver is in place (measured on a real installation: the value about 0.7 s before the service
+/// was created), and an update can leave the new value next to a driver that is not running. So a
+/// usable status is only announced while the service control manager reports the PawnIO driver as
+/// running (<see cref="ReadDriverRunning"/>). Until then the reading counts as "not yet" and the watch
+/// keeps looking.</para>
+///
+/// <para>Cheap by design: two registry reads and at most one service status query per
+/// <see cref="PeriodMs"/>, no driver handle, no hardware lock, and only in a process that started
+/// without a usable driver for the reason <c>missing</c> or <c>outdated</c> (<see cref="Needed"/>).</para>
 /// </summary>
 internal sealed class SensorDriverWatch
 {
@@ -27,8 +34,14 @@ internal sealed class SensorDriverWatch
     private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
     private const string VersionValue = "DisplayVersion";
 
+    /// <summary>Name of PawnIO's kernel driver in the service control manager.</summary>
+    internal const string DriverService = "PawnIO";
+
     private readonly bool _admin;
     private readonly bool _needed;
+
+    /// <summary><c>hello.sensorDriver</c> of this process: what it can read, whatever is installed later.</summary>
+    private readonly SensorDriverStatus _atStart;
 
     /// <summary>What Rust knows: <c>hello.sensorDriver</c>, then each announced status.</summary>
     private SensorDriverStatus _reported;
@@ -40,6 +53,7 @@ internal sealed class SensorDriverWatch
     {
         _admin = admin;
         _needed = Needed(atStart);
+        _atStart = atStart;
         _reported = atStart;
     }
 
@@ -55,15 +69,34 @@ internal sealed class SensorDriverWatch
     /// readings so far.
     /// <list type="bullet">
     /// <item>A reading that equals what Rust already knows announces nothing.</item>
+    /// <item>A usable status (<c>ok</c>) while the driver is not running (<paramref name="driverRunning"/>
+    /// false) is "not yet": it announces nothing and does not count as the first of two readings.</item>
+    /// <item>If a usable driver was already announced and is then found not running, the announcement is
+    /// taken back: the reading counts as the status of this process's own <c>hello</c> (never usable),
+    /// which is announced like any other change. Rust then no longer restarts for a driver that is gone.</item>
     /// <item>A different reading is announced when the next reading is the same again (two in a row),
     /// so a value seen while an installer is still writing is never announced.</item>
     /// <item>Each change is announced once.</item>
     /// </list>
     /// </summary>
-    public SensorDriverStatus? Step(bool installed, Version? version)
+    /// <param name="installed">The registry names an installed PawnIO.</param>
+    /// <param name="version">Its version, when it is known (<see cref="Program.UsableVersion"/>).</param>
+    /// <param name="driverRunning">The PawnIO driver is loaded. Only looked at for a usable status.</param>
+    public SensorDriverStatus? Step(bool installed, Version? version, bool driverRunning)
     {
         if (!_needed) return null;
         var now = Program.BuildSensorDriver(_admin, installed, version);
+        if (now.Ok && !driverRunning)
+        {
+            // The version is there, the driver is not (yet): a process started now would not find it.
+            if (!_reported.Ok)
+            {
+                _candidate = null;
+                return null;
+            }
+            // It was announced as usable and has stopped since: back to what this process itself reads.
+            now = _atStart;
+        }
         if (Same(now, _reported))
         {
             _candidate = null;
@@ -97,6 +130,18 @@ internal sealed class SensorDriverWatch
         using var hklm64 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var key64 = hklm64.OpenSubKey(UninstallKey);
         return Version.TryParse(key64?.GetValue(VersionValue) as string, out var v64) ? v64 : null;
+    }
+
+    /// <summary>
+    /// Whether the PawnIO driver is loaded right now, from the service control manager (a status query;
+    /// the driver is not opened). A state that cannot be read counts as "not running": nothing is
+    /// announced then, and the driver is picked up at the next start, as before 1.2.1.
+    /// </summary>
+    internal static bool ReadDriverRunning()
+    {
+        bool? running = NativeMethods.IsServiceRunning(DriverService);
+        if (running is null) Program.LogThrottled("driver-service", "Sensor driver state could not be read");
+        return running == true;
     }
 
     /// <summary>
@@ -135,7 +180,9 @@ internal sealed class SensorDriverWatch
                 try
                 {
                     var raw = ReadInstalledVersion();
-                    var changed = Step(raw is not null, Program.UsableVersion(raw));
+                    // The service is only asked about when there is an installed version to announce.
+                    bool driverRunning = raw is not null && ReadDriverRunning();
+                    var changed = Step(raw is not null, Program.UsableVersion(raw), driverRunning);
                     if (changed is null || token.IsCancellationRequested) continue;
                     log($"Sensor driver changed: kind={changed.Kind} version={changed.Version ?? "n/a"} ok={changed.Ok} reason={changed.Reason ?? "none"}");
                     emit(new SensorDriverChangedMessage { SensorDriver = changed });
