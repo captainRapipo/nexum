@@ -345,7 +345,9 @@ UI-only development (no Rust needed — uses simulated data): `npm run dev` → 
 `?admin=0` or `?pawnio=missing` to preview other hardware and degraded modes, `?fps=on` to start with frame capture on
 (with `?rig=owner`, a simulated game is running), `?alerts=hot` to preview temperature alerts, `?sensors=failed` (or
 `blocked`, `starting`) to preview the sensors banner, and `?update=ask`, `available`, `downloading`, `error` or
-`disabled` to preview the update screens.
+`disabled` to preview the update screens. The browser has its own window buttons, so the preview draws none;
+`?caption=1` draws Nexum's Minimize, Maximize and Close as a picture (the screenshots above are taken with
+`?rig=owner&caption=1`).
 
 To look at the real window (Tauri and WebView2, not the browser) on a PC where a released Nexum is installed and
 running, use the local test build in [`tools/dev`](tools/dev/README.md): a debug build with its own identifier and data

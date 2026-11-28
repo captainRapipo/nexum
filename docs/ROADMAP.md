@@ -294,7 +294,8 @@ release was published; the on-rig gates of §4.3 are still open and are carried 
 of the "v1.2+" table below, whose items keep their order and move to later versions.
 
 - **Redesign:** in v1.2.0. A light theme in white with one crimson accent (Nexum Crimson), a sidebar and toolbar in
-  place of the top bar, header strip and status bar, native window frame, Inter with tabular figures, status always as
+  place of the top bar, header strip and status bar, the toolbar as the window's title bar (the first two previews
+  still had the native title bar above it; CONTRACT §4.6.1 "Window chrome"), Inter with tabular figures, status always as
   icon + word + tint. The design package is in [`design/`](design/) (`SPEC.md`, `RATIONALE.md`, `tokens.css`,
   `contrast.txt`, logo sources); CONTRACT §4.6.1, §4.7, §4.9 and §4.10.3 are binding. This supersedes the dark look
   described in §6 of this document and in `DESIGN-SPEC.md`; the rules of §6.1 (status separate from series colours),
