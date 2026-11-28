@@ -22,6 +22,7 @@ internal static class SelfTest
         OverrideHysteresis();
         SensorUnits();
         SensorDriverStatusRules();
+        SensorDriverWatchRules();
         Helpers();
         SelfTestFans.Run((name, ok, detail) => Check(name, ok, detail));
         Frames.FrameSelfTest.Run((name, ok, detail) => Check(name, ok, detail), presentMonPath);
@@ -174,6 +175,96 @@ internal static class SelfTest
 
         var unknownVersion = Program.BuildSensorDriver(admin: true, installed: true, version: null);
         Check("driver.unknownVersion", !unknownVersion.Ok && unknownVersion.Reason is null);
+    }
+
+    /// <summary>CONTRACT §1.1 sensorDriverChanged: change detection over (status at start, readings).</summary>
+    private static void SensorDriverWatchRules()
+    {
+        var v204 = new Version(2, 0, 4);
+        var v210 = new Version(2, 1, 0);
+        var v220 = new Version(2, 2, 0);
+        SensorDriverStatus At(bool admin, bool installed, Version? v) => Program.BuildSensorDriver(admin, installed, v);
+
+        // Who watches: only "missing" and "outdated".
+        Check("watch.needed.missing", SensorDriverWatch.Needed(At(true, false, null)));
+        Check("watch.needed.outdated", SensorDriverWatch.Needed(At(true, true, v204)));
+        Check("watch.needed.missingNotElevated", SensorDriverWatch.Needed(At(false, false, null)));
+        Check("watch.notNeeded.ok", !SensorDriverWatch.Needed(At(true, true, v220)));
+        Check("watch.notNeeded.notElevated", !SensorDriverWatch.Needed(At(false, true, v220)));
+        Check("watch.notNeeded.unknownVersion", !SensorDriverWatch.Needed(At(true, true, null)));
+
+        // Started without PawnIO; the owner installs 2.2.0.
+        var w = new SensorDriverWatch(admin: true, At(true, false, null));
+        Check("watch.missing.unchanged", w.Step(false, null) is null);
+        Check("watch.install.firstReading", w.Step(true, v220) is null);
+        var found = w.Step(true, v220);
+        Check("watch.install.announced", found is { Ok: true, Kind: "pawnio", Version: "2.2.0", Reason: null });
+        Check("watch.install.onceOnly", w.Step(true, v220) is null && w.Step(true, v220) is null);
+        // Removed again: announced once, after two readings.
+        Check("watch.removed.firstReading", w.Step(false, null) is null);
+        Check("watch.removed.announced", w.Step(false, null) is { Ok: false, Kind: "none", Reason: "missing" });
+        Check("watch.removed.onceOnly", w.Step(false, null) is null);
+
+        // A value seen once (an installer still writing) is never announced.
+        var flap = new SensorDriverWatch(admin: true, At(true, false, null));
+        Check("watch.flap.1", flap.Step(true, v220) is null);
+        Check("watch.flap.2", flap.Step(false, null) is null);
+        Check("watch.flap.3", flap.Step(true, v220) is null);
+        Check("watch.flap.4", flap.Step(true, v220) is { Ok: true });
+        // The version changes between two readings: the newer one needs its own second reading.
+        var upg = new SensorDriverWatch(admin: true, At(true, false, null));
+        Check("watch.versionMoves.1", upg.Step(true, v210) is null);
+        Check("watch.versionMoves.2", upg.Step(true, v220) is null);
+        Check("watch.versionMoves.3", upg.Step(true, v220) is { Ok: true, Version: "2.2.0" });
+
+        // Started with an old PawnIO; an update to a usable version is announced as ok.
+        var old = new SensorDriverWatch(admin: true, At(true, true, v204));
+        Check("watch.outdated.unchanged", old.Step(true, v204) is null && old.Step(true, v204) is null);
+        old.Step(true, v210);
+        Check("watch.outdated.updated", old.Step(true, v210) is { Ok: true, Version: "2.1.0" });
+
+        // Missing, then an old version: a change, but not a usable driver.
+        var stillOld = new SensorDriverWatch(admin: true, At(true, false, null));
+        stillOld.Step(true, v204);
+        Check("watch.missingToOld", stillOld.Step(true, v204) is { Ok: false, Reason: "outdated", Version: "2.0.4" });
+
+        // Not elevated: PawnIO arriving never makes the status ok.
+        var user = new SensorDriverWatch(admin: false, At(false, false, null));
+        user.Step(true, v220);
+        Check("watch.notElevated.neverOk", user.Step(true, v220) is { Ok: false, Reason: "notElevated" });
+
+        // A process that started ok or merely not elevated never announces anything.
+        var fine = new SensorDriverWatch(admin: true, At(true, true, v220));
+        Check("watch.ok.silent", fine.Step(false, null) is null && fine.Step(false, null) is null);
+        var plain = new SensorDriverWatch(admin: false, At(false, true, v220));
+        Check("watch.notElevated.silent", plain.Step(false, null) is null && plain.Step(false, null) is null);
+
+        // The version rule shared with hello: major.minor.patch; absent or all zero = unknown.
+        Eq("watch.version.four", Program.UsableVersion(new Version(2, 2, 0, 0))?.ToString(), "2.2.0");
+        Eq("watch.version.two", Program.UsableVersion(new Version(2, 2))?.ToString(), "2.2.0");
+        Check("watch.version.zero", Program.UsableVersion(new Version()) is null);
+        Check("watch.version.null", Program.UsableVersion(null) is null);
+
+        // The registry reading must agree with LibreHardwareMonitor's own answer, which is read from the
+        // same value when its PawnIo type is first touched (here, at the latest). Both are plain registry
+        // reads: no driver is opened. On a PC without PawnIO both say "not installed".
+        try
+        {
+            var mine = SensorDriverWatch.ReadInstalledVersion();
+            var lhm = LibreHardwareMonitor.PawnIo.PawnIo.Version;
+            Eq("watch.read.installedAsLhm", mine is not null, LibreHardwareMonitor.PawnIo.PawnIo.IsInstalled);
+            Eq("watch.read.versionAsLhm", Program.UsableVersion(mine), Program.UsableVersion(lhm));
+            Program.Log($"selftest: installed sensor driver reading: {mine?.ToString() ?? "none"}");
+        }
+        catch (Exception ex)
+        {
+            Check("watch.read.noThrow", false, ex.Message);
+        }
+
+        // Wire shape.
+        string json = Program.Serialize(new SensorDriverChangedMessage { SensorDriver = found ?? new SensorDriverStatus() });
+        Eq("watch.wire", json,
+            "{\"type\":\"sensorDriverChanged\",\"sensorDriver\":{\"kind\":\"pawnio\",\"version\":\"2.2.0\",\"minVersion\":\"2.1.0\",\"ok\":true,\"reason\":null}}");
     }
 
     private static void Helpers()

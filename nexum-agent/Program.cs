@@ -77,7 +77,10 @@ internal static class Program
 
     public static bool IsAdmin { get; private set; }
 
-    /// <summary>hello.sensorDriver, computed once at start.</summary>
+    /// <summary>
+    /// hello.sensorDriver, computed once at start: it describes what THIS process can read, so it never
+    /// changes. A driver installed later is announced by <see cref="SensorDriverWatch"/> instead.
+    /// </summary>
     public static SensorDriverStatus SensorDriver { get; private set; } = new();
 
     /// <summary>Admin + PawnIO ≥ 2.1.0: CPU temperature/power/clock/voltage and Super I/O are readable.</summary>
@@ -179,6 +182,10 @@ internal static class Program
         _frames.EmitInitialSession(); // CONTRACT §1.6.6: one frameSession (stopped) right after hello
         InitDone.Set();
 
+        // CONTRACT §1.1: while this process runs without a usable sensor driver (missing or too old),
+        // look every few seconds whether one was installed and tell Rust once. After hello, by design.
+        if (!ExitSignal.IsSet) SensorDriverWatch.Start(IsAdmin, SensorDriver, Cts.Token, Emit, Log);
+
         if (!ExitSignal.IsSet)
         {
             var loop = new Thread(TelemetryLoop) { IsBackground = true, Name = "telemetry", Priority = ThreadPriority.BelowNormal };
@@ -201,18 +208,20 @@ internal static class Program
         catch (Exception ex) { Log($"PawnIO install check failed: {ex.Message}"); }
         if (installed)
         {
-            try
-            {
-                var v = LibreHardwareMonitor.PawnIo.PawnIo.Version;
-                if (v is not null && (v.Major > 0 || v.Minor > 0 || v.Build > 0))
-                {
-                    version = new Version(v.Major, Math.Max(v.Minor, 0), Math.Max(v.Build, 0));
-                }
-            }
+            try { version = UsableVersion(LibreHardwareMonitor.PawnIo.PawnIo.Version); }
             catch (Exception ex) { Log($"PawnIO version unreadable: {ex.Message}"); }
         }
         return BuildSensorDriver(admin, installed, version);
     }
+
+    /// <summary>
+    /// A PawnIO version as the status rule takes it: major.minor.patch, or null when it is absent or
+    /// all zero. Shared by the check at start and by <see cref="SensorDriverWatch"/>.
+    /// </summary>
+    internal static Version? UsableVersion(Version? v) =>
+        v is not null && (v.Major > 0 || v.Minor > 0 || v.Build > 0)
+            ? new Version(v.Major, Math.Max(v.Minor, 0), Math.Max(v.Build, 0))
+            : null;
 
     internal static SensorDriverStatus BuildSensorDriver(bool admin, bool installed, Version? version)
     {

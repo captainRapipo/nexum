@@ -29,6 +29,17 @@ internal sealed class SensorDriverStatus
     [JsonPropertyName("reason")] public string? Reason { get; init; }
 }
 
+/// <summary>
+/// [1.2.1] CONTRACT §1.1: the status a newly started agent would report differs from the last one this
+/// process reported (its hello, or the previous message of this type). Additive: a core that does not
+/// know the type ignores it.
+/// </summary>
+internal sealed class SensorDriverChangedMessage
+{
+    [JsonPropertyName("type")] public string Type => "sensorDriverChanged";
+    [JsonPropertyName("sensorDriver")] public SensorDriverStatus SensorDriver { get; init; } = new();
+}
+
 internal sealed class AckMessage
 {
     [JsonPropertyName("type")] public string Type => "ack";
