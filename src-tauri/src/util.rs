@@ -8,6 +8,13 @@ use std::sync::{Mutex, MutexGuard};
 
 use chrono::NaiveDate;
 
+/// Name of Nexum's own folder under `%LOCALAPPDATA%` and `Documents`.
+///
+/// The local test build (cargo feature `devtest`, debug builds only, see tools/dev/README.md)
+/// uses a folder of its own, so it never shares a history, log or report file with an
+/// installed Nexum. Every other build uses `Nexum`.
+pub const DATA_DIR: &str = if cfg!(feature = "devtest") { "NexumDevTest" } else { "Nexum" };
+
 /// `CREATE_NO_WINDOW` — prevents a console window from flashing for child processes.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -32,6 +39,9 @@ pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 ///   `APPDOMAIN_MANAGER_*`.
 ///
 /// Debug builds keep `DOTNET_ROOT*` so a framework-dependent dev agent still finds its runtime.
+///
+/// The local test build (cargo feature `devtest`, never elevated, debug builds only) keeps
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`: tools/dev drives it through the DevTools port.
 pub fn is_untrusted_inherited_var(name: &str) -> bool {
     const PREFIXES: [&str; 6] = [
         "WEBVIEW2_",
@@ -43,6 +53,9 @@ pub fn is_untrusted_inherited_var(name: &str) -> bool {
     ];
     let n = name.trim().to_ascii_uppercase();
     if cfg!(debug_assertions) && n.starts_with("DOTNET_ROOT") {
+        return false;
+    }
+    if cfg!(feature = "devtest") && n == "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" {
         return false;
     }
     PREFIXES.iter().any(|p| n.starts_with(p))

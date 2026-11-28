@@ -18,4 +18,4 @@
 # the check fails and prints the new line number to write here.
 
 src-tauri/src/updater.rs
-src-tauri/src/lib.rs:236              # .plugin(tauri_plugin_updater::Builder::new().build())
+src-tauri/src/lib.rs:250              # .plugin(tauri_plugin_updater::Builder::new().build())

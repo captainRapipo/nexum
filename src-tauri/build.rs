@@ -1,4 +1,10 @@
 fn main() {
+    // The local test rig (tools/dev/README.md). Never part of a release build.
+    let devtest = std::env::var_os("CARGO_FEATURE_DEVTEST").is_some();
+    if devtest && std::env::var("PROFILE").as_deref() != Ok("debug") {
+        panic!("the `devtest` feature is for local debug builds only (tools/dev/README.md)");
+    }
+
     // The Windows application manifest is produced by the MSVC linker (below) instead of the
     // RT_MANIFEST resource tauri-build would embed. tauri-build links its resource into binaries
     // only, so the library's unit-test executable would get no manifest at all and fail to start
@@ -25,8 +31,17 @@ fn main() {
         // Only the application binary requests elevation (sensor drivers, C:\Windows\Temp,
         // pnputil). Test executables keep the default asInvoker level so `cargo test --lib` runs
         // from a normal shell. The bin target has `test = false` in Cargo.toml for the same reason.
-        println!(
-            "cargo:rustc-link-arg-bins=/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
-        );
+        //
+        // The one exception is the local test rig (cargo feature `devtest`, tools/dev/README.md):
+        // a debug build that must start without a UAC prompt. It cannot be a release build
+        // (the check above), and CI proves that the shipped Nexum.exe demands administrator
+        // (.github/scripts/check-devtest.mjs --exe).
+        if devtest {
+            println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:level='asInvoker' uiAccess='false'");
+        } else {
+            println!(
+                "cargo:rustc-link-arg-bins=/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
+            );
+        }
     }
 }

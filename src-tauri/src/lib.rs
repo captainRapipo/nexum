@@ -3,6 +3,8 @@
 mod agent;
 mod alerts;
 mod cleaner;
+#[cfg(feature = "devtest")]
+mod devtest;
 mod drive_history;
 mod drivers;
 mod elevation;
@@ -93,9 +95,16 @@ fn tray_navigation(id: &str) -> Option<&'static str> {
 /// sensor stream and the self-usage readout if the window was hidden in the tray.
 pub(crate) fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        // The local test build can show its window without taking the focus (tools/dev).
+        #[cfg(feature = "devtest")]
+        let shown = devtest::show(&window);
+        #[cfg(not(feature = "devtest"))]
+        let shown = false;
+        if !shown {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
     }
     let state = app.state::<AppState>();
     if state.in_tray.swap(false, Ordering::SeqCst) {
@@ -208,6 +217,11 @@ pub fn run() {
     // user could have set to load code into this elevated process or its children.
     util::scrub_inherited_environment();
 
+    let context = tauri::generate_context!();
+    // The local test build stops here unless it is isolated and not elevated (tools/dev).
+    #[cfg(feature = "devtest")]
+    devtest::guard(&context.config().identifier);
+
     // Started by `restart_as_admin`: let the previous (non-elevated) instance exit first, or
     // the single-instance plugin would hand this launch back to it.
     elevation::wait_for_previous_instance();
@@ -284,6 +298,8 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let loaded = settings::init(&handle);
+            #[cfg(feature = "devtest")]
+            devtest::watch_quit_file(&handle);
 
             if let Err(e) = build_tray(&handle) {
                 eprintln!("[nexum] tray icon unavailable: {e}");
@@ -329,7 +345,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Nexum");
 
     app.run(|app, event| {

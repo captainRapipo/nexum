@@ -16,7 +16,9 @@ pub const MAX_POLL_MS: u64 = 10_000;
 /// Poll interval used while the window is hidden in the tray.
 pub const TRAY_POLL_MS: u64 = 5_000;
 
-const TASK_NAME: &str = "Nexum";
+/// Name of the logon task. The local test build (`devtest`, tools/dev/README.md) has its own,
+/// so it can never replace the task of an installed Nexum.
+const TASK_NAME: &str = if cfg!(feature = "devtest") { "NexumDevTest" } else { "Nexum" };
 
 /// Re-match data stored with each user label (CONTRACT §2.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

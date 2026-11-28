@@ -590,7 +590,7 @@ pub async fn save_report(app: AppHandle, format: String) -> Result<String, Strin
         } else {
             render_txt(&head, &secs)
         };
-        let dir = crate::safe_fs::open_documents(&["Nexum", "Reports"])
+        let dir = crate::safe_fs::open_documents(&[crate::util::DATA_DIR, "Reports"])
             .map_err(|e| format!("Could not save the report: {e}"))?;
         let stem = format!("nexum-report-{}", crate::util::file_timestamp());
         let (mut file, path) = dir

@@ -71,7 +71,7 @@ pub fn probe_file_json(report: &Value, captured_ts: u64) -> Value {
 /// Writes the probe report to `%LOCALAPPDATA%\Nexum\tuning-probe-<stamp>.json` through
 /// [`crate::safe_fs::PinnedDir`] (never through a link).
 fn write_probe_file(report: &Value, captured_ts: u64) -> Result<String, String> {
-    let dir = crate::safe_fs::open_local_appdata(&["Nexum"])
+    let dir = crate::safe_fs::open_local_appdata(&[crate::util::DATA_DIR])
         .map_err(|e| format!("Could not save the probe report: {e}"))?;
     let stem = format!("tuning-probe-{}", crate::util::file_timestamp());
     let (mut file, path) = dir

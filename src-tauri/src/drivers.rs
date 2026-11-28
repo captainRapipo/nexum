@@ -383,7 +383,7 @@ fn export_to(drivers: &[DriverInfo], format: &str) -> Result<String, String> {
         other => return Err(format!("Unsupported export format '{other}'")),
     };
     // CONTRACT §0: an elevated write into the user's Documents goes through PinnedDir only.
-    let dir = crate::safe_fs::open_documents(&["Nexum"])
+    let dir = crate::safe_fs::open_documents(&[crate::util::DATA_DIR])
         .map_err(|e| format!("Could not open Documents\\Nexum: {e}"))?;
     let (mut file, path) = dir
         .create_unique(&format!("drivers-{}", file_timestamp()), ext)
@@ -430,7 +430,7 @@ pub fn backup() -> DriverBackupResult {
     // CONTRACT §0: the folder the elevated pnputil writes into is created and held through
     // PinnedDir, so no folder of the chain can be swapped for a link while pnputil runs.
     let name = format!("DriverBackup-{}", file_timestamp());
-    let pinned = match crate::safe_fs::open_documents(&["Nexum", name.as_str()]) {
+    let pinned = match crate::safe_fs::open_documents(&[crate::util::DATA_DIR, name.as_str()]) {
         Ok(p) => p,
         Err(e) => {
             return DriverBackupResult {

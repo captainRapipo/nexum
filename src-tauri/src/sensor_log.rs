@@ -300,7 +300,7 @@ pub fn row_due(last_row_ts: Option<u64>, ts: u64, interval_ms: u64) -> bool {
 // ---------------------------------------------------------------------------------------------
 
 fn folder_display() -> String {
-    crate::safe_fs::documents_path(&["Nexum", "Logs"])
+    crate::safe_fs::documents_path(&[crate::util::DATA_DIR, "Logs"])
         .map(|p| crate::purge_log::display_path(&p))
         .unwrap_or_default()
 }
@@ -321,7 +321,7 @@ fn initial_status(app: &AppHandle) -> SensorLogStatus {
 
 /// Opens a new CSV file (BOM + header). Returns the writer, its path and the bytes written.
 fn open_file(header: &str) -> Result<(BufWriter<File>, PathBuf, u64), String> {
-    let dir = crate::safe_fs::open_documents(&["Nexum", "Logs"])
+    let dir = crate::safe_fs::open_documents(&[crate::util::DATA_DIR, "Logs"])
         .map_err(|e| format!("Could not create the sensor log: {e}."))?;
     let stem = format!("nexum-{}", crate::util::file_timestamp());
     let (file, path) = dir

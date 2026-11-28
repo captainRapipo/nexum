@@ -132,6 +132,10 @@ pub async fn restart_as_admin(app: AppHandle) -> Result<(), String> {
     if is_admin() {
         return Err("Nexum is already running as administrator.".to_string());
     }
+    // The local test build never asks for administrator rights (tools/dev/README.md).
+    if cfg!(feature = "devtest") {
+        return Err("This test build of Nexum cannot restart as administrator.".to_string());
+    }
     let exe = std::env::current_exe()
         .map_err(|e| format!("Could not locate Nexum.exe: {e}"))?;
     let args: Vec<String> = std::env::args().skip(1).collect();

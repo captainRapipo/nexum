@@ -18,6 +18,13 @@ path = "src/main.rs"
 test = false
 bench = false
 
+# `devtest`: the local test rig (tools/dev/README.md). A debug build with this feature runs as
+# a standard user (asInvoker manifest, see build.rs), has its own data folders, refuses to run
+# elevated and can be shown without taking focus. It does not compile in a release profile
+# (src/devtest.rs, build.rs), and CI never sets it (.github/scripts/check-devtest.mjs).
+[features]
+devtest = ["windows/Win32_UI_WindowsAndMessaging", "windows/Win32_System_Console"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

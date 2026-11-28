@@ -278,7 +278,7 @@ pub fn forecast(points: &[DriveHistoryPoint], today: NaiveDate) -> DriveForecast
 // ---------------------------------------------------------------------------------------------
 
 fn open_dir() -> io::Result<crate::safe_fs::PinnedDir> {
-    crate::safe_fs::open_local_appdata(&["Nexum", "history"])
+    crate::safe_fs::open_local_appdata(&[crate::util::DATA_DIR, "history"])
 }
 
 /// Reads ledger text from `r` (`len` bytes long): only the last `max` bytes, starting at the

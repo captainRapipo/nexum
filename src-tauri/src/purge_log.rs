@@ -30,7 +30,7 @@ fn default_location() -> io::Result<(PathBuf, PathBuf)> {
                 "the local application data folder is not inside the user profile",
             )
         })?;
-    Ok((profile, local.join("Nexum").join("purge-logs")))
+    Ok((profile, local.join(crate::util::DATA_DIR).join("purge-logs")))
 }
 
 /// Strips the `\\?\` verbatim prefix for readability.
