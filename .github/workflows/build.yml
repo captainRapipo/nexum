@@ -85,6 +85,12 @@ jobs:
       - name: Third-party actions pinned to a commit
         run: node .github/scripts/check-actions-pinned.mjs
 
+      # CONTRACT §7 item 19: the local test build (a debug-only cargo feature with an
+      # asInvoker manifest and its own identifier) is never built or named by CI, and the
+      # shipped config and manifest switch are unchanged.
+      - name: Local test build cannot ship (CONTRACT §7 item 19)
+        run: node .github/scripts/check-devtest.mjs
+
   build:
     name: Build & test (Windows x64)
     runs-on: windows-latest
@@ -308,6 +314,11 @@ jobs:
             npm run tauri -- build
           }
           if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+
+      # CONTRACT §7 item 19: the exe that ships asks for administrator rights and carries the
+      # shipped identifier, and nothing of the local test build is in it.
+      - name: Shipped Nexum.exe demands administrator (CONTRACT §7 item 19)
+        run: node .github/scripts/check-devtest.mjs --exe src-tauri/target/release/Nexum.exe
 
       - name: Collect artifacts
         shell: pwsh

@@ -347,6 +347,10 @@ UI-only development (no Rust needed — uses simulated data): `npm run dev` → 
 `blocked`, `starting`) to preview the sensors banner, and `?update=ask`, `available`, `downloading`, `error` or
 `disabled` to preview the update screens.
 
+To look at the real window (Tauri and WebView2, not the browser) on a PC where a released Nexum is installed and
+running, use the local test build in [`tools/dev`](tools/dev/README.md): a debug build with its own identifier and data
+folders that runs without administrator rights. It cannot be built as a release, and CI checks that it never ships.
+
 ## Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).

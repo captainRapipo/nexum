@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { lexRust, inRanges, enclosingCalls } from "./lib/rust-lex.mjs";
 import { parseSemver, compareSemver } from "./lib/semver.mjs";
 import { decodePublicKey, decodeSignature, verifyMinisign, trustedFields } from "./lib/minisign.mjs";
+import { checkExe, checkSources } from "./check-devtest.mjs";
 import {
   parseTag, installerName, changelogNotes, checkNotes, verifyInstaller, buildManifest,
   checkManifestShape, planRelease, gateDecision, updaterConfig, cmdMake, cmdVerify, CheckError,
@@ -400,6 +401,85 @@ for (const [name, line] of [
     const r = run("check-actions-pinned.mjs", dir);
     rmSync(dir, { recursive: true, force: true });
     ok(r.code === 1 && /not pinned to a commit/.test(r.out), `exit ${r.code}: ${r.out}`);
+  });
+}
+
+// CONTRACT §7 item 19: the local test build cannot ship.
+const DEVTEST_BUILD_RS = [
+  "fn main() {",
+  '    let devtest = std::env::var_os("CARGO_FEATURE_DEVTEST").is_some();',
+  '    if devtest && std::env::var("PROFILE").as_deref() != Ok("debug") {',
+  '        panic!("debug only");',
+  "    }",
+  "    if devtest {",
+  "        println!(\"cargo:rustc-link-arg-bins=/MANIFESTUAC:level='asInvoker' uiAccess='false'\");",
+  "    } else {",
+  "        println!(",
+  "            \"cargo:rustc-link-arg-bins=/MANIFESTUAC:level='requireAdministrator' uiAccess='false'\"",
+  "        );",
+  "    }",
+  "}",
+  "",
+].join("\n");
+const devtestTree = (extra = {}) => ({
+  "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Nexum", mainBinaryName: "Nexum", identifier: "net.nexum.monitor", build: { frontendDist: "../dist" } }),
+  "tools/dev/tauri.devtest.conf.json": JSON.stringify({ identifier: "net.nexum.monitor.devtest", mainBinaryName: "NexumDevTest", build: { features: ["devtest"] } }),
+  "src-tauri/Cargo.toml": '[package]\nname = "nexum"\n\n[features]\ndevtest = ["windows/Win32_UI_WindowsAndMessaging"]\n\n[dependencies]\ntauri = { version = "2", features = ["tray-icon"] }\n',
+  "src-tauri/build.rs": DEVTEST_BUILD_RS,
+  "src-tauri/src/devtest.rs": '#[cfg(not(debug_assertions))]\ncompile_error!("debug only");\npub fn guard() {}\n',
+  "src-tauri/src/lib.rs": '#[cfg(feature = "devtest")]\nmod devtest;\npub fn run() {\n    // devtest::guard is debug only\n    #[cfg(feature = "devtest")]\n    devtest::guard();\n}\n',
+  ".github/workflows/build.yml": "jobs:\n  build:\n    steps:\n      - run: node .github/scripts/check-devtest.mjs\n      - run: npm run tauri -- build\n",
+  ".github/scripts/smoke.ps1": "Write-Host 'ok'\n",
+  "package.json": '{ "scripts": { "tauri": "tauri", "build": "tsc -b && vite build" } }',
+  ...extra,
+});
+test("check-devtest: the shipped tree with the test rig next to it passes", () => {
+  const dir = fixture(devtestTree());
+  const problems = checkSources(dir);
+  const r = run("check-devtest.mjs", dir);
+  rmSync(dir, { recursive: true, force: true });
+  eq(problems, [], "findings");
+  ok(r.code === 0 && /check OK/.test(r.out), `exit ${r.code}: ${r.out}`);
+});
+for (const [name, patch, re] of [
+  ["the test identifier in the shipped config", { "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Nexum", mainBinaryName: "Nexum", identifier: "net.nexum.monitor.devtest" }) }, /shipped identifier/],
+  ["another binary name in the shipped config", { "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Nexum", mainBinaryName: "NexumDevTest", identifier: "net.nexum.monitor" }) }, /mainBinaryName/],
+  ["cargo features in the shipped config", { "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Nexum", mainBinaryName: "Nexum", identifier: "net.nexum.monitor", build: { features: ["devtest"] } }) }, /build\.features/],
+  ["a test config with the shipped identifier", { "tools/dev/tauri.devtest.conf.json": JSON.stringify({ identifier: "net.nexum.monitor", mainBinaryName: "NexumDevTest" }) }, /expected 'net\.nexum\.monitor\.devtest'/],
+  ["devtest as a default feature", { "src-tauri/Cargo.toml": '[features]\ndefault = ["devtest"]\ndevtest = []\n' }, /default feature/],
+  ["a build script without requireAdministrator", { "src-tauri/build.rs": DEVTEST_BUILD_RS.replace("requireAdministrator", "asInvoker") }, /no longer linked with/],
+  ["an asInvoker manifest outside the feature", { "src-tauri/build.rs": DEVTEST_BUILD_RS.replace("    if devtest {\n", "    if true {\n") }, /not inside `if devtest/],
+  ["a build script that accepts the feature in release", { "src-tauri/build.rs": DEVTEST_BUILD_RS.replace('Ok("debug")', 'Ok("release")') }, /refused outside the debug profile/],
+  ["a devtest module that compiles in release", { "src-tauri/src/devtest.rs": "pub fn guard() {}\n" }, /compile_error/],
+  ["a use of the module without the cfg", { "src-tauri/src/lib.rs": '#[cfg(feature = "devtest")]\nmod devtest;\npub fn run() {\n    devtest::guard();\n}\n' }, /without `#\[cfg\(feature = "devtest"\)\]`/],
+  ["a workflow that passes cargo features", { ".github/workflows/build.yml": "jobs:\n  build:\n    steps:\n      - run: npm run tauri -- build --features devtest\n" }, /passes cargo features/],
+  ["a workflow that uses the test config", { ".github/workflows/release.yml": "jobs:\n  build:\n    steps:\n      - run: npm run tauri -- build --config tools/dev/tauri.devtest.conf.json\n" }, /names the test config/],
+  ["a CI script that runs the test rig", { ".github/scripts/smoke.ps1": "pwsh tools/dev/devtest.ps1 build\n" }, /names the test rig/],
+  ["an npm script that sets a test-build variable", { "package.json": '{ "scripts": { "tauri": "cross-env NEXUM_DEVTEST_SHOW=background tauri" } }' }, /names a test-build variable/],
+]) {
+  test(`check-devtest: fails on ${name}`, () => {
+    const dir = fixture(devtestTree(patch));
+    const r = run("check-devtest.mjs", dir);
+    rmSync(dir, { recursive: true, force: true });
+    ok(r.code === 1, `exit ${r.code}: ${r.out}`);
+    ok(re.test(r.out), `message not found in: ${r.out}`);
+  });
+}
+const exeManifest = (level) => `MZ\u0000<assembly><trustInfo><security><requestedPrivileges><requestedExecutionLevel level='${level}' uiAccess='false'/></requestedPrivileges></security></trustInfo></assembly>\u0000`;
+test("check-devtest --exe: a requireAdministrator exe with the shipped identifier passes", () => {
+  eq(checkExe(Buffer.from(`${exeManifest("requireAdministrator")}net.nexum.monitor\u0000Nexum`, "latin1")).problems, [], "findings");
+});
+for (const [name, body, re] of [
+  ["an asInvoker manifest", `${exeManifest("asInvoker")}net.nexum.monitor\u0000`, /asks for 'asInvoker'/],
+  ["a second, weaker manifest", `${exeManifest("requireAdministrator")}${exeManifest("highestAvailable")}net.nexum.monitor\u0000`, /asks for 'highestAvailable'/],
+  ["no manifest", "MZ\u0000net.nexum.monitor\u0000", /no requestedExecutionLevel/],
+  ["the test identifier", `${exeManifest("requireAdministrator")}net.nexum.monitor.devtest\u0000`, /local test build/],
+  ["the test data folder name", `${exeManifest("requireAdministrator")}net.nexum.monitor\u0000NexumDevTest\u0000`, /local test build/],
+  ["a missing shipped identifier", `${exeManifest("requireAdministrator")}com.example.app\u0000`, /is not in the file/],
+]) {
+  test(`check-devtest --exe: fails on ${name}`, () => {
+    const { problems } = checkExe(Buffer.from(body, "latin1"));
+    ok(problems.some((p) => re.test(p)), `message not found in: ${JSON.stringify(problems)}`);
   });
 }
 
