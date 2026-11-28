@@ -60,6 +60,13 @@
   --color-icon: #3a3a3e;
   --color-icon-2: #55555b;
 
+  /* ---- Caption buttons (window chrome, SPEC §1). The close red is the Windows convention and the
+     only system red in the app: it is chrome, not data. ---- */
+  --color-caption-hover: rgba(0, 0, 0, 0.05);
+  --color-caption-inactive: #86868b;   /* glyphs while the window is not the active one, 3.6:1 on the toolbar */
+  --color-caption-close: #c42b1c;
+  --color-caption-close-pressed: #c94032;
+
   /* ---- Graphite controls (SC 1.4.11) ---- */
   --color-control-border: #86868b;
   --color-control-on: #2c2c2e;
@@ -173,6 +180,9 @@
   --inspector-w: 380px;     /* docked S.M.A.R.T. inspector (tight mode) */
   --sheet-w: 520px;         /* floating S.M.A.R.T. sheet (regular mode) */
   --dialog-w: 468px;
+  --caption-btn-w: 46px;    /* one caption button (minimise, maximise / restore, close) */
+  --caption-h: 32px;
+  --caption-w: 138px;       /* the three of them: the toolbar keeps this much free at its right end */
 
   --dur-instant: 80ms;      /* hover, press */
   --dur-fast: 140ms;        /* toggles, segments, pill state */
@@ -253,6 +263,12 @@
   .focus-inset:focus-visible { outline-offset: -2px; }
   /* Focus ring on the crimson selected sidebar row: graphite ring with a white line inside it. */
   .focus-inset-on-brand:focus-visible { outline-offset: -2px; box-shadow: inset 0 0 0 3px #ffffff; }
+}
+
+/* Caption buttons in Windows high contrast (forced-colors): the system colours replace ours, so the
+   hover is the system's highlight pair. Outside every layer, so it wins over the hover utilities. */
+@media (forced-colors: active) {
+  .caption-btn:hover { forced-color-adjust: none; background-color: Highlight; color: HighlightText; }
 }
 
 @media (prefers-reduced-motion: reduce) {

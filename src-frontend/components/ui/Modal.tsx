@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "../../lib/format";
+import { DRAG_STRIP, HAS_CAPTION } from "../../lib/windowChrome";
 import { renderIcon, type IconLike } from "./icon";
 import appIcon from "./assets/icon-128.png";
 
@@ -64,6 +65,19 @@ const FOCUSABLE =
 // Stack of open modal ids: only the top-most modal reacts to Esc / Tab.
 const stack: string[] = [];
 const EXIT_MS = 160;
+
+/**
+ * The title bar strip of a scrim (CONTRACT §4.6.1 "Window chrome"): while a dialog or sheet is open
+ * the top 52 px of the window still move it (and a double press maximises or restores it), as a
+ * native title bar does above a modal dialog. The caption buttons have their own layer above every
+ * scrim and stay on top of it. Put it directly after the scrim and before the panel, so the panel
+ * covers it where the two overlap. A press on the strip does not dismiss the dialog.
+ * Renders nothing where the window has a title bar of its own (the browser preview).
+ */
+export function WindowDragStrip() {
+  if (!HAS_CAPTION) return null;
+  return <div {...DRAG_STRIP} aria-hidden="true" className="absolute inset-x-0 top-0 h-(--toolbar-h)" />;
+}
 
 /** True while any <Modal> or modal layer is open (used by global hotkeys so they don't act behind a dialog). */
 export function isModalOpen(): boolean {
@@ -252,6 +266,7 @@ export function Modal({
           if (e.target === e.currentTarget && closeOnBackdrop) requestClose();
         }}
       />
+      <WindowDragStrip />
       <div
         ref={panelRef}
         role={alert ? "alertdialog" : "dialog"}

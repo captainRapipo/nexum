@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { FKEY_MAP, NAV_GROUPS, VIEW_ORDER, VIEW_TITLES, type HealthCondition, type ViewId } from "../../types";
 import { cn, DASH, pickPrimaryGpu, shortCpuName, shortGpuName } from "../../lib/format";
+import { DRAG_REGION } from "../../lib/windowChrome";
 import { useHealth } from "../../hooks/useHealth";
 import { fmtSelfUsage, selfUsageTitle, useSelfUsage } from "../../hooks/useSelfUsage";
 import { useSystemInfo } from "../../hooks/useSystemInfo";
@@ -204,7 +205,8 @@ export function Sidebar({ view, onNavigate }: SidebarProps) {
 
   return (
     <aside className="flex min-h-0 w-(--sidebar-w) shrink-0 flex-col border-r border-hairline bg-sidebar px-2.5 pb-2.5 select-none">
-      <div className="flex h-(--toolbar-h) shrink-0 items-center gap-2 px-2.5">
+      {/* Brand row: the sidebar's part of the title bar. Full width (over the padding and the hairline), so the whole top strip moves the window. */}
+      <div {...DRAG_REGION} className="-ml-2.5 -mr-[11px] flex h-(--toolbar-h) shrink-0 items-center gap-2 pr-[21px] pl-5">
         <NexumEmblem size={18} />
         <NexumWordmark height={11} className="text-ink" />
       </div>

@@ -22,7 +22,8 @@
         "minHeight": 800,
         "center": true,
         "resizable": true,
-        "decorations": true,
+        "decorations": false,
+        "shadow": true,
         "theme": "Light",
         "backgroundColor": "#F5F5F7",
         "visible": false

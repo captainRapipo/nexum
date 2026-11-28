@@ -377,4 +377,38 @@ mod tests {
         );
         assert_eq!(tray_navigation(TRAY_SENSOR_LOG), None, "the log toggle does not navigate");
     }
+
+    /// The window has no native title bar (CONTRACT §4.6.1 "Window chrome"): the toolbar's drag
+    /// area and the caption buttons the app draws are the only way to move, minimise, maximise
+    /// or close it with the pointer, and each of them needs its permission. The window's
+    /// settings and the capability must change together.
+    #[test]
+    fn window_chrome_settings_and_permissions_agree() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let windows = conf["app"]["windows"].as_array().expect("app.windows");
+        assert_eq!(windows.len(), 1);
+        let window = &windows[0];
+        assert_eq!(window["label"], MAIN_WINDOW);
+        assert_eq!(window["decorations"], false, "the toolbar is the title bar");
+        assert_eq!(window["shadow"], true, "border, rounded corners and resize frame come with the shadow");
+        assert_eq!(window["resizable"], true);
+        assert_eq!((window["width"].as_u64(), window["height"].as_u64()), (Some(1600), Some(960)));
+        assert_eq!((window["minWidth"].as_u64(), window["minHeight"].as_u64()), (Some(1280), Some(800)));
+
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).expect("capabilities/default.json");
+        let applies_to: Vec<&str> = capability["windows"].as_array().expect("windows").iter().filter_map(|w| w.as_str()).collect();
+        assert!(applies_to.contains(&MAIN_WINDOW));
+        let granted: Vec<&str> = capability["permissions"].as_array().expect("permissions").iter().filter_map(|p| p.as_str()).collect();
+        for needed in [
+            // is-maximized, is-focused, the window events and the double press on the toolbar.
+            "core:default",
+            "core:window:allow-start-dragging",
+            "core:window:allow-minimize",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-close",
+        ] {
+            assert!(granted.contains(&needed), "the window chrome needs the permission {needed}");
+        }
+    }
 }

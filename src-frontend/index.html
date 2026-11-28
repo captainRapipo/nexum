@@ -14,7 +14,9 @@
     <title>Nexum</title>
   </head>
   <body style="background-color: #f5f5f7; margin: 0">
-    <div id="root"></div>
+    <!-- Until the app has drawn its toolbar, the top 52 px of the (still empty) window already move it:
+         the window has no native title bar (CONTRACT 4.6.1, Window chrome). React replaces this on mount. -->
+    <div id="root"><div data-tauri-drag-region style="height: 52px"></div></div>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>

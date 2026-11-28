@@ -177,11 +177,12 @@ function useMenuDismiss(open: boolean, wrap: RefObject<HTMLElement | null>, clos
     const onFocusOut = (e: FocusEvent) => {
       if (e.relatedTarget instanceof Node && root && !root.contains(e.relatedTarget)) close();
     };
-    window.addEventListener("mousedown", onDown);
+    // Capture phase: a press on the toolbar (the window's drag area) is stopped before it bubbles here.
+    window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey, true);
     root?.addEventListener("focusout", onFocusOut);
     return () => {
-      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
       root?.removeEventListener("focusout", onFocusOut);
     };

@@ -1,7 +1,9 @@
 // Toolbar (CONTRACT §4.6.1, docs/design/SPEC.md §1, §4): title block (tight mode and list pages), the
 // rule-backed health pill with its click-open condition list, the freshness text, the quiet update
 // indicator, the page's filter field, Rescan and Settings.
-// The window keeps its native title bar: no caption buttons, no drag region, no window API calls.
+// The toolbar is also the window's title bar ("Window chrome" in §4.6.1): a press anywhere on it that
+// is not on a control moves the window, a double press maximises or restores it. The caption buttons
+// are drawn by CaptionButtons in their own layer; the toolbar only keeps their width free.
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowDownToLine, ChevronRight, RotateCw, Search } from "lucide-react";
 import {
@@ -15,6 +17,7 @@ import {
 } from "../../types";
 import { errorMessage } from "../../lib/api";
 import { cn, fmtClock } from "../../lib/format";
+import { DRAG_REGION, HAS_CAPTION, NO_DRAG } from "../../lib/windowChrome";
 import { alertState, healthLevelTone, healthPillTitle, healthRows, runHealthAction, type HealthRow } from "../../lib/status";
 import { useHealth } from "../../hooks/useHealth";
 import { useHealthAlerts } from "../../hooks/useHealthAlerts";
@@ -147,10 +150,11 @@ function HealthPill({ view }: { view: ViewId }) {
       e.stopPropagation();
       close(true);
     };
-    document.addEventListener("mousedown", onDown);
+    // Capture phase: a press on the toolbar (the window's drag area) is stopped before it bubbles here.
+    document.addEventListener("mousedown", onDown, true);
     document.addEventListener("keydown", onKey, true);
     return () => {
-      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("mousedown", onDown, true);
       document.removeEventListener("keydown", onKey, true);
     };
   }, [open, close]);
@@ -163,6 +167,8 @@ function HealthPill({ view }: { view: ViewId }) {
   return (
     <div
       ref={wrapRef}
+      // The pill is a button and never drags; the list under it keeps its own presses too.
+      {...NO_DRAG}
       className="relative shrink-0"
       // Tab out of the list (to Rescan, into the page) closes it; a press on empty space inside it does not.
       onBlur={(e) => {
@@ -293,20 +299,23 @@ function FilterField({ search }: { search: PageSearch }) {
     else e.currentTarget.blur();
   };
   return (
-    <TextField
-      id={TOOLBAR_FILTER_ID}
-      value={search.value}
-      onChange={search.onChange}
-      placeholder={search.placeholder}
-      aria-label={search.ariaLabel ?? search.placeholder}
-      title={`${search.placeholder} (${SEARCH_HOTKEY_LABEL.replace(" ", "+")})`}
-      icon={<Search size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-      kbd={SEARCH_HOTKEY_LABEL}
-      spellCheck={false}
-      autoComplete="off"
-      onKeyDown={onKeyDown}
-      className="w-[210px] shrink-0"
-    />
+    // The whole field (frame, icon, key hint) belongs to the field, not to the window's drag area.
+    <span {...NO_DRAG} className="flex shrink-0">
+      <TextField
+        id={TOOLBAR_FILTER_ID}
+        value={search.value}
+        onChange={search.onChange}
+        placeholder={search.placeholder}
+        aria-label={search.ariaLabel ?? search.placeholder}
+        title={`${search.placeholder} (${SEARCH_HOTKEY_LABEL.replace(" ", "+")})`}
+        icon={<Search size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+        kbd={SEARCH_HOTKEY_LABEL}
+        spellCheck={false}
+        autoComplete="off"
+        onKeyDown={onKeyDown}
+        className="w-[210px]"
+      />
+    </span>
   );
 }
 
@@ -345,7 +354,14 @@ export function Toolbar({ view, onRefresh, onSettings, onOpenUpdate, refreshing 
   const spinning = busy || refreshing;
 
   return (
-    <header className="relative z-30 flex h-(--toolbar-h) shrink-0 items-center gap-3 border-b border-hairline bg-toolbar pr-[calc(var(--page-pad-x)-7px)] pl-(--page-pad-x) select-none">
+    <header
+      {...DRAG_REGION}
+      className={cn(
+        "relative z-30 flex h-(--toolbar-h) shrink-0 items-center gap-3 border-b border-hairline bg-toolbar pl-(--page-pad-x) select-none",
+        // With caption buttons: their width, the 2 px of SPEC §1 and one toolbar gap stay free at the right end.
+        HAS_CAPTION ? "pr-[calc(var(--caption-w)+14px)]" : "pr-[calc(var(--page-pad-x)-7px)]",
+      )}
+    >
       {/* Title block: list pages always; grouped pages only in tight mode (their large title is in the page). */}
       <div className={cn("mr-1 min-w-0 flex-col justify-center", listPage ? "flex" : "hidden tight:flex")}>
         <h1 className="text-toolbar-title whitespace-nowrap text-ink">{VIEW_TITLES[view]}</h1>

@@ -42,12 +42,13 @@ export function SaveReportMenu({ disabled }: { disabled?: boolean }) {
     const onFocusOut = (e: FocusEvent) => {
       if (e.relatedTarget instanceof Node && root && !root.contains(e.relatedTarget)) setOpen(false);
     };
-    window.addEventListener("mousedown", onDown);
+    // Capture phase: a press on the toolbar (the window's drag area) is stopped before it bubbles here.
+    window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey, true);
     root?.addEventListener("focusout", onFocusOut);
     itemRefs.current[0]?.focus();
     return () => {
-      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
       root?.removeEventListener("focusout", onFocusOut);
     };

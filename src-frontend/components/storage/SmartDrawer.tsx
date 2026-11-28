@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import { createPortal } from "react-dom";
 import { Copy, HardDrive, Server, X } from "lucide-react";
 import type { DiskTelemetry, DriveHealth, PhysicalDisk } from "../../types";
-import { Button, IconButton, Meter, StatCells, StatusIcon, STATUS_CLASS, type StatusTone, useModalLayer } from "../ui";
+import { Button, IconButton, Meter, StatCells, StatusIcon, STATUS_CLASS, type StatusTone, useModalLayer, WindowDragStrip } from "../ui";
 import { toast } from "../feedback/Toast";
 import { useTightMode } from "../../hooks/useTightMode";
 import { useDriveHistory } from "../../hooks/useDriveHistory";
 import { driveHealthView } from "../../lib/status";
 import { normSerial } from "../../lib/disks";
+import { HAS_CAPTION } from "../../lib/windowChrome";
 import { fmtForecast } from "../../lib/alerts";
 import { cn, fmtBytes, fmtClock, fmtCount, maskSerial, toTempUnit } from "../../lib/format";
 import { copyText } from "../system/clipboard";
@@ -531,13 +532,18 @@ export default function SmartDrawer({ tele, disk, health, tempUnit, readTs = nul
   return createPortal(
     <div className="fixed inset-0 z-[60]">
       <div aria-hidden="true" onClick={onClose} className="absolute inset-0 bg-scrim animate-fade-in" />
+      <WindowDragStrip />
       <aside
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label={`S.M.A.R.T. details for ${name}`}
         onKeyDown={trapTab}
-        className="absolute right-3 top-3 flex max-h-[calc(100vh-24px)] w-(--sheet-w) max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-sheet bg-card shadow-sheet animate-dialog-in"
+        className={cn(
+          "absolute right-3 flex w-(--sheet-w) max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-sheet bg-card shadow-sheet animate-dialog-in",
+          // The caption buttons stay live above the scrim: the sheet starts 8 px under them (SPEC §19: 12 px without them).
+          HAS_CAPTION ? "top-[calc(var(--caption-h)+8px)] max-h-[calc(100vh-var(--caption-h)-20px)]" : "top-3 max-h-[calc(100vh-24px)]",
+        )}
       >
         {header}
         <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-[18px] pt-4">{body}</div>

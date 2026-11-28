@@ -110,6 +110,18 @@ export const TIGHT_MEDIA_QUERY = "(max-width: 1399px), (max-height: 899px)";
 /** [NEW 1.2] Shortcut that focuses the toolbar filter field when the page has one (Ctrl+K). */
 export const SEARCH_HOTKEY_LABEL = "Ctrl K";
 
+/**
+ * [1.2.1] Names of the caption buttons the shell draws (CONTRACT §4.6.1 "Window chrome"): tooltip and
+ * accessible name. The middle button is `maximize` or, while the window is maximised, `restore`.
+ */
+export const WINDOW_TEXT = {
+  group: "Window",
+  minimize: "Minimize",
+  maximize: "Maximize",
+  restore: "Restore",
+  close: "Close",
+} as const;
+
 export type KeyAction =
   | { type: "view"; view: ViewId }
   | { type: "rescan" }
