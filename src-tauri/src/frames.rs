@@ -7,7 +7,7 @@
 //! check right before every spawn (CONTRACT §1.6.1). Nothing here touches other processes.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -47,6 +47,37 @@ pub struct FrameBridge {
     target_lock: Mutex<()>,
     /// One `presentingList` request in flight.
     list_lock: Mutex<()>,
+    /// When the user last turned capture on or off (`frames {enabled}` sent on their behalf).
+    last_toggle: Mutex<Option<Instant>>,
+}
+
+/// A capture start or stop may still be under way this long after `frames {enabled}` was
+/// sent: the stop sequence alone may take 8 s (CONTRACT §1.6.6).
+const TOGGLE_SETTLE: Duration = Duration::from_secs(10);
+
+/// Whether frame capture is starting or stopping: the session says `starting`, or the user
+/// toggled capture less than [`TOGGLE_SETTLE`] ago. Pure.
+pub fn transition_active(session_state: Option<&str>, since_toggle: Option<Duration>) -> bool {
+    session_state == Some("starting") || since_toggle.is_some_and(|d| d < TOGGLE_SETTLE)
+}
+
+/// Frame capture is starting or stopping right now: an automatic restart of sensor reading
+/// waits for it (CONTRACT §2.3.2).
+pub fn in_transition(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let session_state = lock(&state.frames.cache)
+        .session
+        .as_ref()
+        .and_then(|s| s.get("state"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let since_toggle = lock(&state.frames.last_toggle).map(|at| at.elapsed());
+    transition_active(session_state.as_deref(), since_toggle)
+}
+
+/// Remembers that the user just turned capture on or off.
+fn mark_toggle(app: &AppHandle) {
+    *lock(&app.state::<AppState>().frames.last_toggle) = Some(Instant::now());
 }
 
 /// The bundled PresentMon exe when it resolves to an existing file, as a plain path string.
@@ -184,8 +215,10 @@ pub fn on_line(app: &AppHandle, value: Value) {
 pub fn apply_settings_change(app: &AppHandle, old: &Settings, new: &Settings) {
     let mut cmds: Vec<Value> = Vec::new();
     if new.fps_capture_enabled && !old.fps_capture_enabled {
+        mark_toggle(app);
         cmds.extend(enable_commands(new));
     } else if !new.fps_capture_enabled && old.fps_capture_enabled {
+        mark_toggle(app);
         cmds.push(json!({ "cmd": "frames", "enabled": false }));
     } else {
         // Window and excludes are forwarded whenever they change (harmless while off).
@@ -235,6 +268,7 @@ pub async fn set_frame_capture(app: AppHandle, enabled: bool) -> Result<Settings
     })
     .await
     .map_err(|e| format!("Settings worker failed: {e}"))??;
+    mark_toggle(&app);
     if enabled {
         send_all(&app, &enable_commands(&new));
     } else {
@@ -313,6 +347,20 @@ pub async fn list_presenting_processes(app: AppHandle) -> Result<Vec<Value>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_start_and_stop_count_as_a_transition() {
+        // CONTRACT §2.3.2 rule 5: nothing restarts sensor reading by itself meanwhile.
+        assert!(transition_active(Some("starting"), None));
+        assert!(transition_active(Some("running"), Some(Duration::from_secs(2))));
+        assert!(transition_active(Some("stopped"), Some(Duration::from_millis(9_999))));
+        assert!(transition_active(None, Some(Duration::ZERO)));
+        // Settled: running or off, and the last toggle is long enough ago (or never happened).
+        assert!(!transition_active(Some("running"), None));
+        assert!(!transition_active(Some("stopped"), Some(TOGGLE_SETTLE)));
+        assert!(!transition_active(Some("error"), Some(Duration::from_secs(60))));
+        assert!(!transition_active(None, None));
+    }
 
     #[test]
     fn exclude_pattern() {

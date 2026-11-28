@@ -1,7 +1,7 @@
 //! Shared application state managed by Tauri.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -40,6 +40,9 @@ pub struct AppState {
     pub quitting: AtomicBool,
     /// Prevents two cleanups from running at the same time.
     pub purge_running: AtomicBool,
+    /// Driver backups (`backup_drivers`) running right now. An automatic restart of sensor
+    /// reading waits while this is not 0 (CONTRACT §2.3.2).
+    pub driver_backups: AtomicUsize,
     /// Frame capture caches and request locks (CONTRACT §2.13).
     pub frames: FrameBridge,
     /// CSV sensor log (CONTRACT §2.9).
@@ -71,6 +74,7 @@ impl Default for AppState {
             in_tray: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             purge_running: AtomicBool::new(false),
+            driver_backups: AtomicUsize::new(0),
             frames: FrameBridge::default(),
             sensor_log: SensorLogger::default(),
             alerts: AlertEngine::default(),

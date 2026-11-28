@@ -1357,6 +1357,24 @@ pub fn on_settings_changed(app: &AppHandle, old: &Settings, new: &Settings) {
     }
 }
 
+/// True while an update is being downloaded, staged or installed (pure part of
+/// [`install_in_progress`]).
+pub fn install_under_way(status: Status) -> bool {
+    matches!(
+        status,
+        Status::Downloading | Status::Ready | Status::Installing
+    )
+}
+
+/// True while an update is being downloaded, staged or installed: nothing else may restart
+/// the sensor service by itself then (CONTRACT §2.3.2). Reads the state as it is; no
+/// initialisation, no network.
+pub fn install_in_progress(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let inner = lock(&state.updater.inner);
+    install_under_way(inner.state.state)
+}
+
 /// `get_update_state`: the current state. Never touches the network.
 #[tauri::command]
 pub fn get_update_state(app: AppHandle) -> Result<UpdateState, String> {
@@ -1751,6 +1769,24 @@ mod tests {
             install_gate(true, "auto", Status::Error, false, false),
             Err("Check for updates first.")
         );
+    }
+
+    #[test]
+    fn an_install_under_way_is_what_other_restarts_wait_for() {
+        // CONTRACT 2.3.2 rule 5: from the first downloaded byte until Nexum exits.
+        for status in [Status::Downloading, Status::Ready, Status::Installing] {
+            assert!(install_under_way(status), "{status:?}");
+        }
+        // A check, an offer, an error or "off" never holds anything back.
+        for status in [
+            Status::Idle,
+            Status::Checking,
+            Status::Available,
+            Status::Error,
+            Status::Disabled,
+        ] {
+            assert!(!install_under_way(status), "{status:?}");
+        }
     }
 
     #[test]

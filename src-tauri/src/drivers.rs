@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 use crate::state::AppState;
 use crate::system_info::{query_soft, wmi_connection, NS_CIMV2};
@@ -504,8 +505,31 @@ pub async fn export_drivers(app: AppHandle, format: String) -> Result<String, St
         .map_err(|e| format!("Export failed: {e}"))?
 }
 
+/// Counts a running driver backup in `AppState.driver_backups` until it is dropped.
+struct BackupInFlight(AppHandle);
+
+impl BackupInFlight {
+    fn begin(app: &AppHandle) -> Self {
+        app.state::<AppState>()
+            .driver_backups
+            .fetch_add(1, Ordering::SeqCst);
+        Self(app.clone())
+    }
+}
+
+impl Drop for BackupInFlight {
+    fn drop(&mut self) {
+        self.0
+            .state::<AppState>()
+            .driver_backups
+            .fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
-pub async fn backup_drivers() -> Result<DriverBackupResult, String> {
+pub async fn backup_drivers(app: AppHandle) -> Result<DriverBackupResult, String> {
+    // CONTRACT §2.3.2: nothing restarts sensor reading by itself while a backup runs.
+    let _in_flight = BackupInFlight::begin(&app);
     tauri::async_runtime::spawn_blocking(backup)
         .await
         .map_err(|e| format!("Backup failed: {e}"))
