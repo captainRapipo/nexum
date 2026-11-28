@@ -238,7 +238,10 @@
   .kbd { min-width: 22px; height: 18px; padding: 0 5px; font-size: 10.5px; }
   .kbd-sm { height: 16px; padding: 0 4px; font-size: 10px; }
 
-  .scroll-fade { overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(0, 0, 0, 0.25) transparent; }
+  /* No scrollbar-width / scrollbar-color here: in WebView2 the standard properties switch the box to
+     the classic Windows scrollbar (arrow buttons included) and switch the ::-webkit-scrollbar look of
+     the base layer off. */
+  .scroll-fade { overflow-y: auto; }
   .scroll-fade[data-fade="true"] { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); }
 
   /* Shared pieces of the new system (docs/design/SPEC.md) */

@@ -146,7 +146,10 @@ class ModuleErrorBoundary extends Component<BoundaryProps, { error: Error | null
 function ViewLoader({ label }: { label: string }) {
   return (
     <div className="flex min-h-[320px] flex-1 flex-col items-center justify-center gap-3" role="status" aria-live="polite">
-      <ProgressBar value={null} indeterminate label={`Loading ${label}`} className="w-48" />
+      {/* The bar itself is always as wide as its box. */}
+      <div className="w-48">
+        <ProgressBar value={null} indeterminate label={`Loading ${label}`} />
+      </div>
       <span className="text-callout text-ink-3">Loading {label}…</span>
     </div>
   );
