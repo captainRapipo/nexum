@@ -38,7 +38,9 @@ The section of a version is also what the app shows under "what changed" when it
 ### Sensor driver
 
 - If you install the PawnIO driver while Nexum is open, Nexum notices within a few seconds and starts reading the
-  CPU, motherboard and fan sensors by itself. Nothing has to be restarted by hand.
+  CPU, motherboard and fan sensors by itself. You do not have to restart anything.
+- Nexum waits with this while fans are on a manual preset, or while a cleanup, driver backup or update is running.
+  It continues as soon as that is finished (for fans: once they are back on Auto).
 
 ## 1.1.0
 

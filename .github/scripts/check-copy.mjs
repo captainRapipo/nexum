@@ -16,8 +16,10 @@
 // "agent-status"), arguments of logging and assertion macros (eprintln!, println!,
 // format_args!, panic!, assert!, the log macros) and of .expect(…), and literals that
 // are only compared with (starts_with, contains, ==, match arms). The sidecar
-// (nexum-agent/**) is not scanned: it is frozen in 1.2 and its texts were reviewed by
-// hand (CONTRACT §4.8.1).
+// (nexum-agent/**) is not scanned: the texts it sends to the screen are frozen in 1.2
+// and were reviewed by hand (CONTRACT §4.8.1). Its one code change since then (the
+// sensor driver watch of contract revision 1.2.1, §1.1) writes stderr log lines only;
+// a sidecar change that adds a text a user can see needs that review again.
 //
 // A hit is allowed only when ".github/copy-allowlist.txt" lists it as
 // "<path>:<line>" (one line) or "<path>:<line>:<word>" (one word on that line).
