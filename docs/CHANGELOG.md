@@ -33,6 +33,11 @@ The section of a version is also what the app shows under "what changed" when it
   if that does not help, one message appears: "Nexum can't read sensors right now." with a "Try again" button.
 - Values that cannot be read show a dash with the hint "Not available right now".
 
+### Sensor driver
+
+- If you install the PawnIO driver while Nexum is open, Nexum notices within a few seconds and starts reading the
+  CPU, motherboard and fan sensors by itself. Nothing has to be restarted by hand.
+
 ## 1.1.0
 
 - Gaming: opt-in frame-rate capture with Intel PresentMon (rendered FPS, P1 and P0.1 lows, frame-time chart, CPU busy

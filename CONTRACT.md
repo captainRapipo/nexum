@@ -8,14 +8,14 @@
 
 **Decisions already made for 1.2 (not open for implementers):** native window decorations (`"decorations": true`, window theme forced to Light, no custom caption buttons, no drag region); light theme only (no dark mode); Inter with tabular figures for every number, never SF Pro; brand crimson only for the selected sidebar row, the ONE primary button of a screen, and the logo; status is never conveyed by colour alone.
 
-**Not in scope for 1.2:** any change to `nexum-agent/**` (the sidecar keeps protocol 3 and reports version `1.1.0`), dark mode, a global search, a custom tooltip component, the overlay window, tuning writes, and any behaviour change of a 1.1 feature other than the layout changes listed in §4.6.1 and §4.10.3.
+**Not in scope for 1.2:** any change to `nexum-agent/**` (the sidecar keeps protocol 3 and reports version `1.1.0`; **[1.2.1]** one exception, the `sensorDriverChanged` message of §1.1), dark mode, a global search, a custom tooltip component, the overlay window, tuning writes, and any behaviour change of a 1.1 feature other than the layout changes listed in §4.6.1 and §4.10.3.
 
 **1.1.0 scope (shipped, still binding unless a 1.2 marker says otherwise):** implements **v1.1** of [`docs/ROADMAP.md`](docs/ROADMAP.md) on top of the 1.0.0-gate contract: the §3 "v1.1" table (except the kernel-driver/vendor security audit), §4 FPS architecture (§4.2 contract, §4.3 gates), the **read-only** parts of §5 tuning (§5.3 probe with `write:false` only), §6.3 frametime chart and §6.5 IA (F8 Gaming). Seven work items: (1) FPS capture + Gaming view, (2) CSV sensor logging, (3) Rust alert engine + desktop notifications + tray tooltip, (4) drive wear ledger + forecast, (5) System view full (live DDR4 timings, SPD JEDEC timings, FCLK/UCLK/MEMCLK, codename, GPU/NVMe link, Save report), (6) GPU tuning step 0 (read-only state + read-only probe), (7) cleaner extras (top-50 drill-down, Recycle Bin age filter). Still out: kernel-driver/vendor security audit (blocked on ROADMAP Q13), overlay window, benchmarks, **any tuning write** (including the probe's `write:true` path, blocked on ROADMAP Q5), fan curves, split privilege, XMP parsing, tray-icon temperature digits.
 
 Single source of truth for how the three layers talk. Every implementer follows it literally.
-The TypeScript mirror is [`src-frontend/types.ts`](src-frontend/types.ts): it is authoritative for field names, unions, defaults and the exact 1.2 UI texts (`UPDATE_TEXT`, `UPDATE_ERROR_TEXT`, `SENSORS_DOWN_*`, `NOT_AVAILABLE_TEXT`). Where this file and `types.ts` disagree, `types.ts` wins for names/types/texts and this file wins for behaviour; report the conflict to the contract owner.
+The TypeScript mirror is [`src-frontend/types.ts`](src-frontend/types.ts): it is authoritative for field names, unions, defaults and the exact 1.2 UI texts (`UPDATE_TEXT`, `UPDATE_ERROR_TEXT`, `SENSORS_DOWN_*`, `NOT_AVAILABLE_TEXT`, **[1.2.1]** `SENSOR_DRIVER_FOUND_TEXT`). Where this file and `types.ts` disagree, `types.ts` wins for names/types/texts and this file wins for behaviour; report the conflict to the contract owner.
 
-Markers: **[NEW 1.2]** added in 1.2.0 · **[BREAKING 1.2]** removed, renamed or re-typed in 1.2.0 · **[CHANGED 1.2]** same shape, new semantics or new look in 1.2.0. The 1.1 markers (**[NEW 1.1]**, **[BREAKING 1.1]**, **[CHANGED 1.1]**) and the unsuffixed **[NEW]** / **[BREAKING]** / **[CHANGED]** markers are historical (1.1.0, 1.0.0-gate) and describe shipped behaviour that still holds unless a 1.2 marker says otherwise. The 1.2.0 change list is §6.0; the 1.1.0 one is §6.1.
+Markers: **[NEW 1.2]** added in 1.2.0 · **[BREAKING 1.2]** removed, renamed or re-typed in 1.2.0 · **[CHANGED 1.2]** same shape, new semantics or new look in 1.2.0. The 1.1 markers (**[NEW 1.1]**, **[BREAKING 1.1]**, **[CHANGED 1.1]**) and the unsuffixed **[NEW]** / **[BREAKING]** / **[CHANGED]** markers are historical (1.1.0, 1.0.0-gate) and describe shipped behaviour that still holds unless a 1.2 marker says otherwise. The 1.2.0 change list is §6.0; the 1.1.0 one is §6.1. **[1.2.1]** marks a change made after 1.2.0-preview.1 was built (contract revision 1.2.1): a sensor driver installed while Nexum runs is picked up without a restart by the user (§1.1 `sensorDriverChanged`, §2.3.2, §5.4). The marker names the contract revision only; the app version is decided at release time. Its change list is §6.0.1.
 
 ---
 
@@ -37,7 +37,7 @@ Frontend dist: `../dist` (relative to src-tauri). Dev URL: `http://localhost:142
 Global rules for this round:
 - **No new third-party dependencies** (npm, NuGet, crates). Exceptions: the crate `tauri-plugin-notification` 2.x (1.1) and **[NEW 1.2]** the crate `tauri-plugin-updater` 2.x in `src-tauri/Cargo.toml` (R). Both are used only from Rust: no JS package (`@tauri-apps/plugin-updater` is **not** added) and no plugin permission for the WebView. R may also name crates the updater plugin already pulls in as direct dependencies when it needs their API (`semver`, `url`, `base64`, `minisign-verify`); nothing else. No new npm package: the fonts come from the two `@fontsource` packages already present. Allowed: new `windows` crate *features*. Virtualized lists are hand-written (fixed row height windowing). The ADL bindings are hand-written P/Invoke (§1.7), not a NuGet package.
 - **[CHANGED 1.2] Network:** Nexum makes exactly one kind of network request: the **update check**, and after a click the **update download**, both from this repository's GitHub Releases (§2.15). It lives only in `src-tauri/src/updater.rs`, is off until the user agrees, and never installs without a click. Everything else stays as in 1.1 (MF-11): no telemetry, no analytics, no accounts, no localhost listeners, no network API in the frontend or in the sidecar. `open_external` only hands an `https://` URL to the default browser. PresentMon is a file shipped in the installer and spawned locally (§1.6); nothing but an update the user asked for is ever downloaded at runtime. CI may download the pinned PresentMon release at build time (§7). CI enforces all of this (§7 items 3 and 12).
-- **[NEW 1.2] The sidecar is frozen:** nothing under `nexum-agent/**` changes in 1.2. It keeps protocol 3 and reports version `1.1.0` in `hello`.
+- **[NEW 1.2] The sidecar is frozen:** nothing under `nexum-agent/**` changes in 1.2. It keeps protocol 3 and reports version `1.1.0` in `hello`. **[1.2.1]** One exception: the sidecar watches for a sensor driver installed while it runs and writes `sensorDriverChanged` (§1.1; files `SensorDriverWatch.cs`, and the wiring in `Program.cs`, `Models.cs`, `SelfTest.cs`). Protocol and reported version stay as they are: the message is additive and no existing message changes.
 - **[NEW 1.1] Anti-cheat stance** (strictest case; the owner has not named games): no injection, no hooks, no `OpenProcess`/`ReadProcessMemory`/handles on any process other than Nexum's own children, no window messages to other processes, no priority/affinity changes. Process names come from PresentMon output and Toolhelp32 snapshots; window titles from `EnumWindows` + `GetWindowTextW` only. Never touch game processes.
 - **[NEW 1.1] Read-only tuning:** no code path in any layer may call an ADL function whose name contains the segment `_Set` (§1.7.1). CI enforces it (§7 item 9).
 - **[NEW 1.1] Elevated writes to user folders** (Documents, `%LOCALAPPDATA%`) go only through Rust `safe_fs::PinnedDir` (open the chain without following links, `create_new_file`). The agent never writes files outside `%ProgramData%\Nexum` (its existing fan flag).
@@ -66,6 +66,7 @@ The sidecar writes ONE JSON object per line to **stdout** (UTF-8, no BOM, camelC
 { "type": "presentingList", ...PresentingList }        // [NEW 1.1] §1.6, reply to {"cmd":"presentingList"}
 { "type": "tuningState", ...TuningState }              // [NEW 1.1] §1.7, reply to {"cmd":"tuningGet"}
 { "type": "tuningProbe", ...TuningProbeMessage }       // [NEW 1.1] §1.7, reply to {"cmd":"tuningProbe","write":false}
+{ "type": "sensorDriverChanged", "sensorDriver": SensorDriverStatus }   // [1.2.1] see below; never before hello
 { "type": "ack", "cmd": "fanPreset", "ok": true, "message": "Applied Balanced to 4 fans" }
 { "type": "error", "message": "..." }                  // non-fatal
 ```
@@ -85,6 +86,17 @@ The sidecar writes ONE JSON object per line to **stdout** (UTF-8, no BOM, camelC
 | `minVersion` | `"2.1.0"` | constant |
 | `ok` | `boolean` | `isAdmin && kind=="pawnio" && version != null && version >= minVersion` |
 | `reason` | `"missing"\|"outdated"\|"notElevated"\|null` | first match of: not installed → `missing`; version known and `< 2.1.0` → `outdated`; `!isAdmin` → `notElevated`; else `null` |
+
+`hello.sensorDriver` describes what **this process** can read. It is computed once at start and never changes while the process runs: LibreHardwareMonitor opens PawnIO when the `Computer` is opened, so a driver installed later is only used by a new process.
+
+**`sensorDriverChanged` [1.2.1]** — `{ "type": "sensorDriverChanged", "sensorDriver": SensorDriverStatus }`: the status a newly started sidecar would report now differs from the last one this process reported (its `hello`, or its previous `sensorDriverChanged`). In practice: PawnIO was installed, updated or removed while Nexum runs. Rust reacts per §2.3.2.
+
+- **Who watches:** only a process whose `hello.sensorDriver` has `ok:false` with `reason` `"missing"` or `"outdated"`. A process that started with `reason:"notElevated"`, with `reason:null` or with `ok:true` never reads again and never writes this message.
+- **What is read:** every **3 s** (`SensorDriverWatch.PeriodMs`), on its own background thread, the value `DisplayVersion` of `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO`, first in the process's own registry view, then in the 64-bit view, parsed with `System.Version.TryParse`. Installed = the value parses. This is the same value, read the same way, that LibreHardwareMonitorLib 0.9.6 reads for `PawnIo.IsInstalled` / `PawnIo.Version`. The sidecar reads it itself because LHM reads it **once**, in a static constructor, and keeps that answer for the life of the process (asking LHM again can never show a change). The reading goes through the same rule as the `hello` (`BuildSensorDriver(isAdmin, installed, version)`), so the announced status is exactly what a new process would say. Nothing else is touched: no driver handle is opened, no hardware lock is taken, nothing is written.
+- **When it is written:** a reading that differs from the last reported status (`kind`, `version`, `ok` or `reason`) is written when the **next reading is the same again** (two in a row), so a value seen while an installer is still writing is never announced. A usable driver is therefore announced 3 to 6 s after its installer has finished. Each change is written once.
+- **Failure:** a reading that throws is logged (at most once a minute) and skipped; the thread never ends the process. If the thread cannot be started, nothing is announced and the driver is picked up at the next start, as before 1.2.1.
+- **Protocol:** additive. `hello.protocol` stays **3** and no existing message changes shape. A core that does not know the type ignores the line (it logs `ignoring sensor service message type`); a sidecar that never writes it leaves the core's behaviour as in 1.2.0.
+- Pure and covered by `--selftest`: `SensorDriverWatch.Needed(statusAtStart)` and `SensorDriverWatch.Step(installed, version)` over (status at start, readings so far). The self-test also checks, on whatever PC it runs, that the sidecar's registry reading agrees with LHM's own `PawnIo.IsInstalled` / `PawnIo.Version` (both are plain registry reads; no driver is opened).
 
 **`hello.fanFlag` [NEW, MF-13]** — result of the write-ahead flag check at agent start (§1.5.3).
 
@@ -735,7 +747,7 @@ Rust sets these from each `hello`; while the agent is down: `sensorDriver:null`,
 
 | `phase` | When | `running` |
 |---|---|---|
-| `starting` | spawned by app start or by `restart_agent`, no `hello` yet | true |
+| `starting` | spawned by app start, by `restart_agent` or **[1.2.1]** by the restart for a newly found sensor driver (§2.3.2), no `hello` yet | true |
 | `running` | `hello` received | true |
 | `restarting` | it stopped or stopped answering and an automatic restart is pending or under way (stays `restarting` until the new process's `hello`, then `running`) | false while waiting, true once respawned |
 | `failed` | the policy below gave up, or the start error cannot be fixed by retrying. `failReason` is set (null in every other phase) | false |
@@ -752,6 +764,27 @@ Rust sets these from each `hello`; while the agent is down: `sensorDriver:null`,
 8. `restart_agent` (the banner's `Try again`, and Settings › Sensors › `Restart sensor reading`): `n = 0`, `phase:"starting"`, `failReason:null`, then start as in 1.1.
 
 The step function is pure and unit-tested in Rust: `next_step(n, trigger) -> Restart { delay_ms } | Fail { reason }`, plus the OS-error classification of rule 5.
+
+#### 2.3.2 A sensor driver installed while Nexum runs [1.2.1] (R: `agent.rs`)
+
+**The case:** Nexum was started without PawnIO (or with one older than 2.1.0). The user installs PawnIO and comes back. Before 1.2.1 the app bar kept saying `Some sensors need the PawnIO driver.` until the user found Settings › Sensors › `Restart sensor reading` or restarted Nexum. Now Nexum notices by itself and restarts sensor reading; after the new `hello` the limited-mode bar, the first-run PawnIO screen and the "needs PawnIO" placeholders are gone with no action by the user (§5.4).
+
+**Trigger.** A `sensorDriverChanged` line (§1.1). Rust keeps the announced status as the **notice** of the running process when it names a usable driver (`ok:true`, `kind:"pawnio"`, a `version`); any other status (removed again, still too old) withdraws the notice. The notice is forgotten when that process ends or is replaced.
+
+**Decision** (`driver_step(facts) -> Restart | Hold(reason)`, pure and unit-tested; first match wins):
+
+1. No notice → nothing (`NoNotice`).
+2. The sensor service is not in phase `running`, or its own `sensorDriver.reason` is not `"missing"` or `"outdated"` → nothing (`NotWaiting`). So `"notElevated"` **never** restarts, and nothing happens while it starts, restarts, has failed or was stopped for an update.
+3. **No loops:** an automatic restart was already made for this installed `version` → nothing (`AlreadyTried`). Rust remembers the version it restarted for across processes and forgets it only when a `hello` reports `sensorDriver.ok:true`. So if the new process still says the driver is missing and announces the same version again, nothing more happens; a different installed version counts as new.
+4. `Settings.sensorDriverChoice == "none"` (the user chose `Continue without kernel driver`) → not by itself (`UserChoice`). The notice stays: `Ask me again` (→ `"undecided"`) or `Get PawnIO` in the first-run screen (→ `"pawnio"`) lets the restart happen within a second. With `"none"`, PawnIO is still used after `Restart sensor reading` or the next start of Nexum, exactly as before 1.2.1 (the choice has only ever decided what Nexum shows and asks, not what a starting process reads). `"undecided"` and `"pawnio"` restart.
+5. **Nothing in flight is interrupted** (`Busy`): fans under manual control (the last `telemetry.fanSafety.manualActive` or `.failsafe` was true, or the write-ahead flag of §1.5.3 exists; a graceful stop would hand the fans back to the BIOS and drop the user's preset), a cache cleanup (`purge_trash` running), a driver backup (`backup_drivers` running), an update being downloaded, staged or installed (`UpdateState.state` `downloading`, `ready` or `installing`), or frame capture starting or stopping (`frameSession.state == "starting"`, or the user turned capture on or off less than 10 s ago). The restart is **deferred, not dropped**: the decision is taken again on every watchdog tick (1 s) and happens as soon as none of these holds.
+6. Otherwise → restart.
+
+**The restart** is the clean path of `restart_agent`, started by Rust: phase `starting`, `{cmd:"shutdown"}` with the usual grace (fans first, then frame capture, then the `Computer`), a new process, `hello`. Differences from `restart_agent`: the restart counter `n` of §2.3.1 is **left alone** (neither counted nor reset; this is not a failure and uses up none of the five automatic restarts), and the restart is dropped if anything else started or stopped the sensor service since the decision (the newer process read the driver at its own start). Everything that follows a `hello` is unchanged and therefore identical to `Restart sensor reading`: the sensor stream wish and the poll interval are re-sent, frame capture starts again when `fpsCaptureEnabled` (§2.13), a running sensor log stays active and re-maps its columns (§2.9).
+
+**Time.** The sidecar announces a usable driver 3 to 6 s after its installer finished (§1.1); the restart itself takes as long as a manual one (a few seconds).
+
+**No new command, event or status field.** The UI learns about the driver from the `agent-status` events of the restart.
 
 ### 2.4 Fan fail-safe watchdog and banner [NEW, MF-13]
 
@@ -1753,6 +1786,7 @@ Every condition's `rule` is the row's condition text in plain English (e.g. `Cri
 - Dashboard **banners**: one `HealthBanner` per drive condition (rule 4) with severity warn/crit whose `dismissKey` is not in `settings.dismissedAlerts`; Dismiss appends the key. A worse state produces a new key, so the banner returns. Dismissal never hides the pill or the card.
 - **[CHANGED 1.2]** App-level banners (S, `components/layout/AppBanners.tsx`, full-bleed under the toolbar, §4.6.1), in this order: fan fail-safe (`useFanFailsafe`, always first); the **sensors banner** while `sensorsFailed` (title, reason line and `Try again` per §4.8.1 — the only banner that ever shows this condition: the Dashboard renders no `HealthBanner` for `agent-offline`, the Health card lists it as a plain row); and limited mode, hidden while the sensors banner shows (rule 9 data; buttons `Restart as administrator` → `api.restartAsAdmin()`, `Get PawnIO` → `api.openExternal("https://pawnio.eu/")`; not shown when `sensorDriverChoice === "none"` and the only reasons are PawnIO ones — the pill still says Partial sensors).
 - First-run PawnIO screen (C, MF-3): shown once when `sensorDriverChoice === "undecided"` and the agent reports `pawnIoMissing` or `pawnIoOutdated`. Explains that PawnIO is a vendor-signed kernel driver installed from the official site, needs ≥ 2.1.0, and that Nexum never installs or uninstalls it. Buttons: `Get PawnIO` (opens pawnio.eu, sets `"pawnio"`) and `Continue without kernel driver` (sets `"none"`).
+- **[1.2.1] PawnIO installed while Nexum runs (§2.3.2).** The limited-mode bar and the first-run PawnIO screen are driven by the sensor report (`AgentStatus.limitedReasons`) alone, so both disappear by themselves once the restarted sensor service reports a usable driver; neither has a "done" state of its own and no new dialog exists. One toast (tone `ok`, no action) says so: **`PawnIO found. Nexum now reads all sensors.`** (`SENSOR_DRIVER_FOUND_TEXT`). It is shown once per change: when a report with `phase:"running"` and `sensorDriver.ok:true` follows an earlier report of this session that had `pawnIoMissing` or `pawnIoOutdated` (so it also follows `Restart sensor reading` after an installation). If the Nexum window does not have the focus at that moment (the installer usually has it), the toast waits until it does. `sensorDriverChoice` is not changed by any of this.
 
 ---
 
@@ -1775,6 +1809,16 @@ Every condition's `rule` is the row's condition text in plain English (e.g. `Cri
 | Window: `theme: "Light"`, `backgroundColor: "#F5F5F7"`; new bundle icons; version 1.2.0 in `tauri.conf.json`, `Cargo.toml`, `package.json` | R, F |
 
 Additive (not breaking): `VIEW_TITLES`, `NAV_GROUPS`, `PAGE_KIND`, `TIGHT_MEDIA_QUERY`, `useTightMode`, the new primitives and optional props of §4.7, `Ctrl+K`.
+
+### 6.0.1 1.2.1 [1.2.1]
+
+Nothing breaks: every item is additive.
+
+| Change | Layers |
+|---|---|
+| Sidecar: new outgoing message `sensorDriverChanged` (§1.1), written only by a process that started with `sensorDriver.reason` `"missing"` or `"outdated"`; protocol stays 3 | A (`SensorDriverWatch.cs`), R |
+| Rust: a usable driver announced by the running process restarts sensor reading once, gracefully, outside the restart counter (§2.3.2); `backup_drivers` counts itself as running while it works | R |
+| UI: toast `SENSOR_DRIVER_FOUND_TEXT`; the limited-mode bar and the first-run PawnIO screen need no change (§5.4) | C |
 
 ### 6.1 1.1.0 [NEW 1.1]
 

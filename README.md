@@ -85,6 +85,7 @@ bound because Windows uses it for menu activation.
   motherboard fan headers and voltages, fan control, live DDR4 memory timings). PawnIO is a separate, vendor-signed kernel driver. Nexum asks
   before you install it, never bundles or installs it itself, and never removes it (other apps may use it). Without it,
   Nexum runs in a clearly labelled "Partial sensors" mode: values it cannot read show as "—" with the reason, never as 0.
+  If you install PawnIO while Nexum is open, Nexum notices within a few seconds and starts using it by itself.
 
 Nexum never uses the WinRing0 driver (CVE-2020-14979), and CI fails the build if WinRing0, InpOut or the
 OpenHardwareMonitor driver ever appears in the output.
