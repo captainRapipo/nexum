@@ -1,20 +1,65 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { api, errorMessage, PAWNIO_URL } from "../../lib/api";
+import { sensorsUp } from "../../lib/status";
 import { useSettings } from "../../hooks/useSettings";
 import { useTelemetry } from "../../hooks/useTelemetryStream";
+import { SENSOR_DRIVER_FOUND_TEXT, type AgentStatus } from "../../types";
 import { Button, Modal } from "../ui";
 import { toast } from "./Toast";
+
+/**
+ * [1.2.1] Says once that PawnIO was found (CONTRACT §2.3.2, §5.4): sensor reading is up again with a
+ * usable driver after this session saw it missing or too old. Rust restarts sensor reading by itself
+ * when the driver is installed while Nexum runs; "Restart sensor reading" leads to the same toast.
+ * When Nexum is not the focused window (the PawnIO installer usually is), the toast waits until it is,
+ * so it is not gone before anyone could read it.
+ */
+function useDriverFoundToast(agent: AgentStatus | null) {
+  /** A running sensor report of this session said PawnIO is missing or too old. */
+  const wasNeeded = useRef(false);
+  /** The toast is due as soon as the window has the focus. */
+  const due = useRef(false);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (!due.current) return;
+      due.current = false;
+      toast(SENSOR_DRIVER_FOUND_TEXT, "ok");
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
+  useEffect(() => {
+    // Starting or restarting says nothing about the driver: keep what the last report said.
+    if (!agent || !sensorsUp(agent)) return;
+    const reasons = agent.limitedReasons ?? [];
+    if (reasons.includes("pawnIoMissing") || reasons.includes("pawnIoOutdated")) {
+      wasNeeded.current = true;
+      due.current = false;
+      return;
+    }
+    if (!wasNeeded.current || !agent.sensorDriver?.ok) return;
+    wasNeeded.current = false;
+    if (document.hasFocus()) toast(SENSOR_DRIVER_FOUND_TEXT, "ok");
+    else due.current = true;
+  }, [agent]);
+}
 
 /**
  * First-run sensor-driver choice (MF-3, CONTRACT §5.4). Shown once while
  * `sensorDriverChoice === "undecided"` and the sensor report says PawnIO is missing or too old.
  * "No kernel driver" is a first-class choice, not an error.
+ *
+ * [1.2.1] It is driven by the sensor report alone, so it closes by itself when PawnIO is installed
+ * while it is open: Rust restarts sensor reading and the new report no longer asks for the driver.
  */
 export function PawnIoConsent() {
   const { settings, update, loaded } = useSettings();
   const { agent } = useTelemetry();
   const [saving, setSaving] = useState(false);
+  useDriverFoundToast(agent);
 
   const reasons = agent?.running ? (agent.limitedReasons ?? []) : [];
   const outdated = reasons.includes("pawnIoOutdated");
