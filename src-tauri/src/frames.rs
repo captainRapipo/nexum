@@ -51,28 +51,27 @@ pub struct FrameBridge {
     last_toggle: Mutex<Option<Instant>>,
 }
 
-/// A capture start or stop may still be under way this long after `frames {enabled}` was
-/// sent: the stop sequence alone may take 8 s (CONTRACT §1.6.6).
+/// A capture start or stop the user asked for may still be under way this long after
+/// `frames {enabled}` was sent: the stop sequence alone may take 8 s (CONTRACT §1.6.6).
 const TOGGLE_SETTLE: Duration = Duration::from_secs(10);
 
-/// Whether frame capture is starting or stopping: the session says `starting`, or the user
-/// toggled capture less than [`TOGGLE_SETTLE`] ago. Pure.
-pub fn transition_active(session_state: Option<&str>, since_toggle: Option<Duration>) -> bool {
-    session_state == Some("starting") || since_toggle.is_some_and(|d| d < TOGGLE_SETTLE)
+/// Whether the user turned frame capture on or off less than [`TOGGLE_SETTLE`] ago. Pure.
+///
+/// The session state `starting` is deliberately not part of this: it lasts until some other
+/// app presents a frame (PresentMon prints nothing before that), which may be never while
+/// everything else is minimised, so waiting for it could hold a restart back without limit.
+/// The sidecar's shutdown stops a capture that is still starting cleanly, exactly as it does
+/// for "Restart sensor reading".
+pub fn transition_active(since_toggle: Option<Duration>) -> bool {
+    since_toggle.is_some_and(|d| d < TOGGLE_SETTLE)
 }
 
-/// Frame capture is starting or stopping right now: an automatic restart of sensor reading
-/// waits for it (CONTRACT §2.3.2).
+/// The user turned frame capture on or off a moment ago: an automatic restart of sensor
+/// reading waits until that has settled (CONTRACT §2.3.2).
 pub fn in_transition(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    let session_state = lock(&state.frames.cache)
-        .session
-        .as_ref()
-        .and_then(|s| s.get("state"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
     let since_toggle = lock(&state.frames.last_toggle).map(|at| at.elapsed());
-    transition_active(session_state.as_deref(), since_toggle)
+    transition_active(since_toggle)
 }
 
 /// Remembers that the user just turned capture on or off.
@@ -349,17 +348,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capture_start_and_stop_count_as_a_transition() {
+    fn a_capture_toggle_by_the_user_counts_as_a_transition_for_ten_seconds() {
         // CONTRACT §2.3.2 rule 5: nothing restarts sensor reading by itself meanwhile.
-        assert!(transition_active(Some("starting"), None));
-        assert!(transition_active(Some("running"), Some(Duration::from_secs(2))));
-        assert!(transition_active(Some("stopped"), Some(Duration::from_millis(9_999))));
-        assert!(transition_active(None, Some(Duration::ZERO)));
-        // Settled: running or off, and the last toggle is long enough ago (or never happened).
-        assert!(!transition_active(Some("running"), None));
-        assert!(!transition_active(Some("stopped"), Some(TOGGLE_SETTLE)));
-        assert!(!transition_active(Some("error"), Some(Duration::from_secs(60))));
-        assert!(!transition_active(None, None));
+        assert!(transition_active(Some(Duration::ZERO)));
+        assert!(transition_active(Some(Duration::from_secs(2))));
+        assert!(transition_active(Some(Duration::from_millis(9_999))));
+        // Settled: the last toggle is long enough ago, or there never was one. The wait is
+        // bounded by the clock alone; a session that stays `starting` because no other app
+        // draws anything holds nothing back.
+        assert!(!transition_active(Some(TOGGLE_SETTLE)));
+        assert!(!transition_active(Some(Duration::from_secs(60))));
+        assert!(!transition_active(None));
     }
 
     #[test]

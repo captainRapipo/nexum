@@ -180,8 +180,16 @@ pub fn counter_after_run(n: usize, healthy_ms: Option<u64>) -> usize {
 // A sensor driver installed while Nexum runs (CONTRACT §2.3.2)
 // ---------------------------------------------------------------------------------------------
 
-/// `Settings.sensorDriverChoice` after "Continue without kernel driver".
-const DRIVER_CHOICE_NONE: &str = "none";
+/// `type` of the sidecar line that announces a changed driver state (CONTRACT §1.1).
+const MSG_DRIVER_CHANGED: &str = "sensorDriverChanged";
+
+/// The status a `sensorDriverChanged` line carries, or `None` when it has none that can be
+/// read (the line is then ignored).
+pub fn parse_driver_changed(v: &Value) -> Option<SensorDriverStatus> {
+    v.get("sensorDriver")
+        .filter(|d| d.is_object())
+        .and_then(|d| serde_json::from_value(d.clone()).ok())
+}
 
 /// Why an announced usable driver does not restart sensor reading (yet).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,8 +200,6 @@ pub enum DriverHold {
     NotWaiting,
     /// One automatic restart was already made for this installed version.
     AlreadyTried,
-    /// The user chose to go without a kernel driver.
-    UserChoice,
     /// Something a restart would disturb is in flight; asked again every second.
     Busy,
 }
@@ -210,14 +216,13 @@ pub enum DriverStep {
 pub struct DriverFacts<'a> {
     /// Phase of the sensor service.
     pub phase: Phase,
-    /// `sensorDriver.reason` of the running process's `hello`.
+    /// `sensorDriver.reason` of the running process's `hello` (not of a status announced
+    /// later: what limits this process is what it found when it started).
     pub current_reason: Option<&'a str>,
     /// The latest `sensorDriverChanged` of the running process, when it named a usable driver.
     pub notice: Option<&'a SensorDriverStatus>,
     /// The installed version an automatic restart was already made for.
     pub tried: Option<&'a str>,
-    /// `Settings.sensorDriverChoice`.
-    pub choice: &'a str,
     /// [`BusyFacts::any`].
     pub busy: bool,
 }
@@ -228,7 +233,8 @@ fn usable_driver(d: &SensorDriverStatus) -> bool {
 }
 
 /// The automatic restart for a driver found while running (CONTRACT §2.3.2), in the order the
-/// contract lists the conditions. Pure.
+/// contract lists the conditions. Pure. `Settings.sensorDriverChoice` is not among them: it
+/// decides what Nexum shows and asks, never what a process reads (rule 4).
 pub fn driver_step(f: &DriverFacts) -> DriverStep {
     let Some(notice) = f.notice.filter(|d| usable_driver(d)) else {
         return DriverStep::Hold(DriverHold::NoNotice);
@@ -241,9 +247,6 @@ pub fn driver_step(f: &DriverFacts) -> DriverStep {
     // No loops: one automatic restart per installed version.
     if f.tried.is_some() && f.tried == notice.version.as_deref() {
         return DriverStep::Hold(DriverHold::AlreadyTried);
-    }
-    if f.choice == DRIVER_CHOICE_NONE {
-        return DriverStep::Hold(DriverHold::UserChoice);
     }
     if f.busy {
         return DriverStep::Hold(DriverHold::Busy);
@@ -264,7 +267,7 @@ pub struct BusyFacts {
     pub driver_backup: bool,
     /// An update is being downloaded, staged or installed.
     pub update: bool,
-    /// Frame capture is starting or stopping.
+    /// The user turned frame capture on or off a moment ago.
     pub frames: bool,
 }
 
@@ -287,6 +290,8 @@ pub struct DriverWatch {
     /// The installed version an automatic restart was made for. Kept across processes, and
     /// forgotten once a `hello` reports a usable driver.
     tried: Option<String>,
+    /// `sensorDriver.reason` of the running process's `hello`.
+    hello_reason: Option<String>,
     /// The last reason for waiting that was logged (one log line per reason, not per second).
     logged_hold: Option<DriverHold>,
 }
@@ -302,13 +307,15 @@ impl DriverWatch {
     /// The process that made the announcement is gone (or is being replaced).
     pub fn forget_notice(&mut self) {
         self.notice = None;
+        self.hello_reason = None;
         self.logged_hold = None;
     }
 
-    /// A `hello`: once sensor reading really has a usable driver, a later installation counts
-    /// as new again.
-    pub fn on_hello(&mut self, driver_ok: bool) {
-        if driver_ok {
+    /// A `hello` with its `sensorDriver`: what limits the new process is remembered, and once
+    /// sensor reading really has a usable driver, a later installation counts as new again.
+    pub fn on_hello(&mut self, driver: Option<&SensorDriverStatus>) {
+        self.hello_reason = driver.and_then(|d| d.reason.clone());
+        if driver.is_some_and(|d| d.ok) {
             self.tried = None;
         }
     }
@@ -328,6 +335,27 @@ impl DriverWatch {
     pub fn tried(&self) -> Option<&str> {
         self.tried.as_deref()
     }
+
+    pub fn hello_reason(&self) -> Option<&str> {
+        self.hello_reason.as_deref()
+    }
+}
+
+/// Shows an announced driver status that is **not** usable (PawnIO was removed again, is still
+/// too old, or this process is not elevated) in the status of the running process: it is what
+/// a new process would report, and this process cannot read more than that either, so no
+/// restart is needed to tell the truth (CONTRACT §2.3.2). A usable driver is never applied
+/// here: this process cannot use it, only its replacement can. Returns whether the status
+/// changed. Pure.
+pub fn apply_driver_notice(s: &mut AgentStatus, d: &SensorDriverStatus) -> bool {
+    if s.phase != Phase::Running || d.ok || s.sensor_driver.as_ref() == Some(d) {
+        return false;
+    }
+    let (reasons, features) = limited_mode(s.is_admin, d.reason.as_deref());
+    s.limited_reasons = reasons;
+    s.missing_features = features;
+    s.sensor_driver = Some(d.clone());
+    true
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -852,9 +880,8 @@ pub fn sync_sensor_stream(app: &AppHandle, force: bool) {
     }
 }
 
-/// Starts (or replaces) the sidecar on behalf of the app or the user: app start, `restart_agent`,
-/// the update flow giving the sensors back. Phase `starting`. Never panics: failures are
-/// reported via `agent-status`.
+/// Starts (or replaces) the sidecar on behalf of the app: app start and the update flow giving
+/// the sensors back. Phase `starting`. Never panics: failures are reported via `agent-status`.
 pub fn start(app: &AppHandle) {
     spawn_process(app, Spawn::Requested);
 }
@@ -862,8 +889,11 @@ pub fn start(app: &AppHandle) {
 /// Who asks for a sidecar process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Spawn {
-    /// App start, `restart_agent`, the update flow giving the sensors back. Phase `starting`.
+    /// App start and the update flow giving the sensors back. Phase `starting`.
     Requested,
+    /// `restart_agent` (the banner's "Try again", Settings › Sensors): like `Requested`, and
+    /// the restart counter goes back to 0 (CONTRACT §2.3.1 rule 8).
+    User,
     /// A restart the policy scheduled after the process generation given here ended: dropped
     /// when anything else started or stopped the sidecar in the meantime, and the phase stays
     /// `restarting` until the new `hello`.
@@ -875,6 +905,37 @@ enum Spawn {
     DriverFound(u64),
 }
 
+impl Spawn {
+    /// The restart counter `n` of CONTRACT §2.3.1 once this request is carried out. Only the
+    /// user's own restart starts a fresh count. An automatic restart was counted when it was
+    /// scheduled (`apply_step`), and a restart for a found driver is not a failure: it uses up
+    /// none of the automatic restarts and gives none back (§2.3.2).
+    fn counter(self, n: usize) -> usize {
+        match self {
+            Spawn::User => 0,
+            Spawn::Requested | Spawn::Automatic(_) | Spawn::DriverFound(_) => n,
+        }
+    }
+
+    /// The phase from the spawn until the new process says `hello`.
+    fn phase(self) -> Phase {
+        match self {
+            Spawn::Automatic(_) => Phase::Restarting,
+            Spawn::Requested | Spawn::User | Spawn::DriverFound(_) => Phase::Starting,
+        }
+    }
+
+    /// The diagnostic status text while a running process is being replaced on purpose; the
+    /// phase is `starting` from that moment.
+    fn replacing_message(self) -> Option<&'static str> {
+        match self {
+            Spawn::User => Some("Sensor service restart requested"),
+            Spawn::DriverFound(_) => Some("Sensor service restarting: a sensor driver was found"),
+            Spawn::Requested | Spawn::Automatic(_) => None,
+        }
+    }
+}
+
 /// Spawns the sidecar (see [`Spawn`]).
 fn spawn_process(app: &AppHandle, kind: Spawn) {
     let state = app.state::<AppState>();
@@ -884,7 +945,7 @@ fn spawn_process(app: &AppHandle, kind: Spawn) {
         return;
     }
     match kind {
-        Spawn::Requested => {}
+        Spawn::Requested | Spawn::User => {}
         Spawn::Automatic(expected) => {
             if mgr.generation.load(Ordering::SeqCst) != expected || lock(&mgr.child).is_some() {
                 return;
@@ -896,12 +957,18 @@ fn spawn_process(app: &AppHandle, kind: Spawn) {
             if mgr.generation.load(Ordering::SeqCst) != expected || !mgr.is_running() {
                 return;
             }
-            // Like `restart_agent`: `starting` while the old process is being replaced.
-            update_status(app, |s| {
-                s.phase = Phase::Starting;
-                s.message = "Sensor service restarting: a sensor driver was found".to_string();
-            });
         }
+    }
+    let n = mgr.restart_count.load(Ordering::SeqCst);
+    if kind.counter(n) != n {
+        mgr.restart_count.store(kind.counter(n), Ordering::SeqCst);
+    }
+    if let Some(message) = kind.replacing_message() {
+        // `starting` while the old process is being replaced.
+        update_status(app, |s| {
+            s.phase = kind.phase();
+            s.message = message.to_string();
+        });
     }
 
     // Stop a previous instance (if any) before spawning the new one.
@@ -953,11 +1020,7 @@ fn spawn_process(app: &AppHandle, kind: Spawn) {
             mgr.touch();
             mgr.exited.store(false, Ordering::SeqCst);
             *lock(&mgr.child) = Some(child);
-            let phase = if matches!(kind, Spawn::Automatic(_)) {
-                Phase::Restarting
-            } else {
-                Phase::Starting
-            };
+            let phase = kind.phase();
             update_status(app, |s| {
                 s.running = true;
                 s.clear_agent_fields();
@@ -1246,8 +1309,7 @@ fn handle_line(app: &AppHandle, raw: &[u8]) {
                 .hello_ms
                 .store(state.agent.elapsed_ms().max(1), Ordering::SeqCst);
             update_status(app, |s| apply_hello(s, &hello));
-            lock(&state.agent.driver_watch)
-                .on_hello(hello.sensor_driver.as_ref().is_some_and(|d| d.ok));
+            lock(&state.agent.driver_watch).on_hello(hello.sensor_driver.as_ref());
             failsafe::update(app, |t, now| {
                 t.on_hello(hello.fan_flag.as_deref(), hello.is_admin, now)
             });
@@ -1261,25 +1323,27 @@ fn handle_line(app: &AppHandle, raw: &[u8]) {
             crate::frames::on_hello(app);
         }
         // CONTRACT §1.1 / §2.3.2: the driver state changed while this process runs.
-        "sensorDriverChanged" => {
-            let driver = value
-                .get("sensorDriver")
-                .filter(|d| d.is_object())
-                .and_then(|d| serde_json::from_value::<SensorDriverStatus>(d.clone()).ok());
-            match driver {
-                Some(d) => {
-                    eprintln!(
-                        "[nexum] sensor driver changed: kind {}, version {}, usable {}",
-                        d.kind,
-                        d.version.as_deref().unwrap_or("unknown"),
-                        d.ok
-                    );
-                    lock(&state.agent.driver_watch).on_notice(d);
-                    consider_driver_restart(app);
+        MSG_DRIVER_CHANGED => match parse_driver_changed(&value) {
+            Some(d) => {
+                eprintln!(
+                    "[nexum] sensor driver changed: kind {}, version {}, usable {}",
+                    d.kind,
+                    d.version.as_deref().unwrap_or("unknown"),
+                    d.ok
+                );
+                // A status that is not usable is simply shown; a usable one needs a restart.
+                let shown = {
+                    let mut st = lock(&state.agent.status);
+                    apply_driver_notice(&mut st, &d)
+                };
+                if shown {
+                    let _ = app.emit("agent-status", state.agent.status());
                 }
-                None => eprintln!("[nexum] ignoring a sensor driver change without a status"),
+                lock(&state.agent.driver_watch).on_notice(d);
+                consider_driver_restart(app);
             }
-        }
+            None => eprintln!("[nexum] ignoring a sensor driver change without a status"),
+        },
         "ack" => {
             let ack = AgentAck {
                 cmd: value
@@ -1396,15 +1460,18 @@ fn driver_restart_busy(app: &AppHandle) -> BusyFacts {
 
 /// Restarts sensor reading when the running process announced a usable sensor driver and
 /// nothing speaks against it (CONTRACT §2.3.2). Called when the announcement arrives and on
-/// every watchdog tick, so a restart that had to wait happens as soon as it is safe, and a
-/// changed `sensorDriverChoice` takes effect without another announcement. Never blocks: the
-/// restart itself runs on its own thread.
+/// every watchdog tick, so a restart that had to wait happens as soon as it is safe. Never
+/// blocks: the restart itself runs on its own thread.
 pub(crate) fn consider_driver_restart(app: &AppHandle) {
     let state = app.state::<AppState>();
     let mgr = &state.agent;
-    let (notice, tried) = {
+    let (notice, tried, hello_reason) = {
         let watch = lock(&mgr.driver_watch);
-        (watch.notice().cloned(), watch.tried().map(str::to_string))
+        (
+            watch.notice().cloned(),
+            watch.tried().map(str::to_string),
+            watch.hello_reason().map(str::to_string),
+        )
     };
     if notice.is_none()
         || mgr.shutting_down.load(Ordering::SeqCst)
@@ -1413,20 +1480,12 @@ pub(crate) fn consider_driver_restart(app: &AppHandle) {
         return;
     }
     let gen = mgr.generation.load(Ordering::SeqCst);
-    let (phase, current_reason) = {
-        let st = lock(&mgr.status);
-        (
-            st.phase,
-            st.sensor_driver.as_ref().and_then(|d| d.reason.clone()),
-        )
-    };
-    let choice = lock(&state.settings).sensor_driver_choice.clone();
+    let phase = lock(&mgr.status).phase;
     let mut facts = DriverFacts {
         phase,
-        current_reason: current_reason.as_deref(),
+        current_reason: hello_reason.as_deref(),
         notice: notice.as_ref(),
         tried: tried.as_deref(),
-        choice: &choice,
         busy: false,
     };
     // The guards are only looked at when nothing else holds the restart back.
@@ -1625,12 +1684,7 @@ pub async fn restart_agent(app: AppHandle) -> Result<(), String> {
         if state.agent.shutting_down.load(Ordering::SeqCst) {
             return;
         }
-        state.agent.restart_count.store(0, Ordering::SeqCst);
-        update_status(&worker, |s| {
-            s.phase = Phase::Starting;
-            s.message = "Sensor service restart requested".to_string();
-        });
-        start(&worker);
+        spawn_process(&worker, Spawn::User);
     })
     .await
     .map_err(|e| {
@@ -2061,14 +2115,13 @@ mod tests {
         }
     }
 
-    /// Sensor reading runs without PawnIO, the user picked "Get PawnIO", nothing is in flight.
+    /// Sensor reading runs without PawnIO and nothing is in flight.
     fn waiting<'a>(notice: Option<&'a SensorDriverStatus>) -> DriverFacts<'a> {
         DriverFacts {
             phase: Phase::Running,
             current_reason: Some("missing"),
             notice,
             tried: None,
-            choice: "pawnio",
             busy: false,
         }
     }
@@ -2077,10 +2130,9 @@ mod tests {
     fn driver_found_while_running_restarts_sensor_reading() {
         let d = found("2.2.0");
         assert_eq!(driver_step(&waiting(Some(&d))), DriverStep::Restart);
-        // An old driver that was updated, and a user who has not answered yet: the same.
+        // An old driver that was updated: the same.
         let f = DriverFacts {
             current_reason: Some("outdated"),
-            choice: "undecided",
             ..waiting(Some(&d))
         };
         assert_eq!(driver_step(&f), DriverStep::Restart);
@@ -2147,34 +2199,27 @@ mod tests {
     }
 
     #[test]
-    fn driver_restart_respects_the_users_choice_and_what_is_in_flight() {
+    fn driver_restart_waits_for_what_is_in_flight_and_for_nothing_else() {
         let d = found("2.2.0");
-        let none = DriverFacts {
-            choice: "none",
-            ..waiting(Some(&d))
-        };
-        assert_eq!(driver_step(&none), DriverStep::Hold(DriverHold::UserChoice));
-        // "Ask me again" (undecided) or "Get PawnIO" lets the same announcement through.
-        for choice in ["undecided", "pawnio"] {
-            let f = DriverFacts {
-                choice,
-                ..waiting(Some(&d))
-            };
-            assert_eq!(driver_step(&f), DriverStep::Restart, "{choice}");
-        }
-
         let busy = DriverFacts {
             busy: true,
             ..waiting(Some(&d))
         };
         assert_eq!(driver_step(&busy), DriverStep::Hold(DriverHold::Busy));
-        // The choice is reported before the guards (they are not even looked at then).
-        let both = DriverFacts {
-            choice: "none",
+        // The earlier rules are reported first (the guards are not even looked at then).
+        let tried = DriverFacts {
+            tried: Some("2.2.0"),
             busy: true,
             ..waiting(Some(&d))
         };
-        assert_eq!(driver_step(&both), DriverStep::Hold(DriverHold::UserChoice));
+        assert_eq!(
+            driver_step(&tried),
+            DriverStep::Hold(DriverHold::AlreadyTried)
+        );
+        // CONTRACT §2.3.2 rule 4: `sensorDriverChoice` is not an input of the decision at all
+        // (`DriverFacts` has no such field), so "Continue without kernel driver", Escape in the
+        // first-run screen and every "Get PawnIO" button lead to the same restart.
+        assert_eq!(driver_step(&waiting(Some(&d))), DriverStep::Restart);
     }
 
     #[test]
@@ -2218,36 +2263,34 @@ mod tests {
     }
 
     /// `driver_step` for a watch, as `consider_driver_restart` asks it.
-    fn step_of(
-        watch: &DriverWatch,
-        reason: Option<&str>,
-        choice: &str,
-        busy: bool,
-    ) -> DriverStep {
+    fn step_of(watch: &DriverWatch, busy: bool) -> DriverStep {
         driver_step(&DriverFacts {
             phase: Phase::Running,
-            current_reason: reason,
+            current_reason: watch.hello_reason(),
             notice: watch.notice(),
             tried: watch.tried(),
-            choice,
             busy,
         })
     }
 
+    /// A watch whose process said `hello` without PawnIO.
+    fn watch_without_driver() -> DriverWatch {
+        let mut watch = DriverWatch::default();
+        watch.on_hello(Some(&driver(Some("missing"))));
+        watch
+    }
+
     #[test]
     fn one_automatic_restart_per_installed_version() {
-        let mut watch = DriverWatch::default();
+        let mut watch = watch_without_driver();
         assert_eq!(
-            step_of(&watch, Some("missing"), "pawnio", false),
+            step_of(&watch, false),
             DriverStep::Hold(DriverHold::NoNotice)
         );
 
         // PawnIO 2.2.0 arrives: one restart, and the announcement is used up.
         watch.on_notice(found("2.2.0"));
-        assert_eq!(
-            step_of(&watch, Some("missing"), "pawnio", false),
-            DriverStep::Restart
-        );
+        assert_eq!(step_of(&watch, false), DriverStep::Restart);
         assert_eq!(watch.claim().as_deref(), Some("2.2.0"));
         assert_eq!(watch.tried(), Some("2.2.0"));
         assert!(watch.notice().is_none());
@@ -2255,100 +2298,211 @@ mod tests {
 
         // The new process still says "missing" and announces the same version again: no loop.
         watch.forget_notice();
-        watch.on_hello(false);
+        watch.on_hello(Some(&driver(Some("missing"))));
         watch.on_notice(found("2.2.0"));
         assert_eq!(
-            step_of(&watch, Some("missing"), "pawnio", false),
+            step_of(&watch, false),
             DriverStep::Hold(DriverHold::AlreadyTried)
         );
         // Nor after the user restarted sensor reading by hand without success.
         watch.forget_notice();
-        watch.on_hello(false);
+        watch.on_hello(Some(&driver(Some("missing"))));
         watch.on_notice(found("2.2.0"));
         assert_eq!(
-            step_of(&watch, Some("missing"), "undecided", false),
+            step_of(&watch, false),
             DriverStep::Hold(DriverHold::AlreadyTried)
         );
 
         // A different installed version is a new driver state: one more restart.
         watch.on_notice(found("2.3.0"));
-        assert_eq!(
-            step_of(&watch, Some("missing"), "pawnio", false),
-            DriverStep::Restart
-        );
+        assert_eq!(step_of(&watch, false), DriverStep::Restart);
         assert_eq!(watch.claim().as_deref(), Some("2.3.0"));
 
-        // This time the new process has the driver: the memory is cleared, so a driver that is
-        // removed and installed again later counts as new.
+        // This time the new process has the driver: the memory is cleared, and that process
+        // is not waiting for anything.
         watch.forget_notice();
-        watch.on_hello(true);
+        watch.on_hello(Some(&found("2.3.0")));
         assert_eq!(watch.tried(), None);
+        assert_eq!(watch.hello_reason(), None);
         watch.on_notice(found("2.3.0"));
         assert_eq!(
-            step_of(&watch, Some("missing"), "pawnio", false),
-            DriverStep::Restart
+            step_of(&watch, false),
+            DriverStep::Hold(DriverHold::NotWaiting)
         );
+        // A driver that is removed and installed again later counts as new.
+        watch.forget_notice();
+        watch.on_hello(Some(&driver(Some("missing"))));
+        watch.on_notice(found("2.3.0"));
+        assert_eq!(step_of(&watch, false), DriverStep::Restart);
     }
 
     #[test]
     fn a_deferred_driver_restart_happens_once_it_is_safe() {
-        let mut watch = DriverWatch::default();
+        let mut watch = watch_without_driver();
         watch.on_notice(found("2.2.0"));
         // Held back, asked again every second: the announcement stays.
         for _ in 0..3 {
-            assert_eq!(
-                step_of(&watch, Some("missing"), "pawnio", true),
-                DriverStep::Hold(DriverHold::Busy)
-            );
-            assert_eq!(
-                step_of(&watch, Some("missing"), "none", false),
-                DriverStep::Hold(DriverHold::UserChoice)
-            );
+            assert_eq!(step_of(&watch, true), DriverStep::Hold(DriverHold::Busy));
         }
         assert!(watch.notice().is_some());
         assert_eq!(watch.tried(), None, "waiting uses up nothing");
-        assert_eq!(
-            step_of(&watch, Some("missing"), "pawnio", false),
-            DriverStep::Restart
-        );
+        assert_eq!(step_of(&watch, false), DriverStep::Restart);
     }
 
     #[test]
     fn a_withdrawn_driver_announcement_restarts_nothing() {
-        let mut watch = DriverWatch::default();
+        let mut watch = watch_without_driver();
         watch.on_notice(found("2.2.0"));
         // PawnIO was removed again before the restart could happen.
         watch.on_notice(driver(Some("missing")));
         assert!(watch.notice().is_none());
         assert_eq!(
-            step_of(&watch, Some("missing"), "pawnio", false),
+            step_of(&watch, false),
             DriverStep::Hold(DriverHold::NoNotice)
         );
-        // An announcement dies with its process (exit, stop, or a replacement).
+        // An announcement dies with its process (exit, stop, or a replacement), and so does
+        // what that process said about itself.
         watch.on_notice(found("2.2.0"));
         watch.forget_notice();
+        assert_eq!(watch.hello_reason(), None);
         assert_eq!(
-            step_of(&watch, Some("missing"), "pawnio", false),
+            step_of(&watch, false),
             DriverStep::Hold(DriverHold::NoNotice)
         );
     }
 
     #[test]
-    fn a_driver_restart_is_not_a_failure() {
-        // The policy's triggers are exits, hangs and spawn errors only; a found driver is none
-        // of them, so the counter of CONTRACT §2.3.1 neither grows nor is reset by it.
-        let mgr = AgentManager::default();
-        mgr.restart_count.store(3, Ordering::SeqCst);
-        lock(&mgr.driver_watch).on_notice(found("2.2.0"));
-        assert_eq!(lock(&mgr.driver_watch).claim().as_deref(), Some("2.2.0"));
-        assert_eq!(mgr.restart_count.load(Ordering::SeqCst), 3);
-        assert!(!mgr.fans_manual.load(Ordering::SeqCst));
-        // The wire shape of the announcement parses into the same status type as `hello`.
-        let line = json!({ "type": "sensorDriverChanged",
-            "sensorDriver": { "kind": "pawnio", "version": "2.2.0", "minVersion": "2.1.0", "ok": true, "reason": null } });
-        let parsed: SensorDriverStatus =
-            serde_json::from_value(line["sensorDriver"].clone()).unwrap();
-        assert_eq!(parsed, found("2.2.0"));
+    fn the_wait_is_decided_by_what_the_process_found_at_its_start() {
+        // A status announced later and shown in the UI (still too old, version unreadable)
+        // does not end the wait of a process that started without a usable driver.
+        let mut watch = watch_without_driver();
+        let mut status = AgentStatus::default();
+        apply_hello(&mut status, &hello_with(true, driver(Some("missing"))));
+        let unreadable = SensorDriverStatus {
+            ok: false,
+            version: None,
+            reason: None,
+            ..found("2.2.0")
+        };
+        watch.on_notice(unreadable.clone());
+        assert!(apply_driver_notice(&mut status, &unreadable));
+        assert_eq!(status.sensor_driver.as_ref().unwrap().reason, None);
+        watch.on_notice(found("2.2.0"));
+        assert_eq!(step_of(&watch, false), DriverStep::Restart);
+    }
+
+    #[test]
+    fn only_the_users_own_restart_starts_a_fresh_count() {
+        // CONTRACT §2.3.1 rule 8 and §2.3.2: `spawn_process` stores `kind.counter(n)`.
+        assert_eq!(Spawn::User.counter(3), 0);
+        for kind in [
+            Spawn::Requested,
+            Spawn::Automatic(7),
+            Spawn::DriverFound(7),
+        ] {
+            assert_eq!(kind.counter(3), 3, "{kind:?}");
+            assert_eq!(kind.counter(0), 0, "{kind:?}");
+        }
+        // A found driver is replaced like a restart the user asked for: `starting`, never the
+        // `restarting` of a failure.
+        assert_eq!(Spawn::DriverFound(7).phase(), Phase::Starting);
+        assert_eq!(Spawn::User.phase(), Phase::Starting);
+        assert_eq!(Spawn::Requested.phase(), Phase::Starting);
+        assert_eq!(Spawn::Automatic(7).phase(), Phase::Restarting);
+        assert!(Spawn::DriverFound(7).replacing_message().is_some());
+        assert!(Spawn::User.replacing_message().is_some());
+        assert!(Spawn::Automatic(7).replacing_message().is_none());
+    }
+
+    #[test]
+    fn the_announcement_line_of_the_sidecar_is_understood() {
+        // Exactly the line the sidecar's own self-test asserts (`watch.wire` in SelfTest.cs).
+        let line = r#"{"type":"sensorDriverChanged","sensorDriver":{"kind":"pawnio","version":"2.2.0","minVersion":"2.1.0","ok":true,"reason":null}}"#;
+        let value: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            value.get("type").and_then(Value::as_str),
+            Some(MSG_DRIVER_CHANGED)
+        );
+        assert_eq!(parse_driver_changed(&value), Some(found("2.2.0")));
+        // No status, or one that is not an object: the line is ignored.
+        assert_eq!(parse_driver_changed(&json!({ "type": MSG_DRIVER_CHANGED })), None);
+        assert_eq!(
+            parse_driver_changed(&json!({ "type": MSG_DRIVER_CHANGED, "sensorDriver": "pawnio" })),
+            None
+        );
+        assert_eq!(
+            parse_driver_changed(&json!({ "type": MSG_DRIVER_CHANGED, "sensorDriver": { "ok": true } })),
+            None
+        );
+    }
+
+    /// A `hello` as `apply_hello` takes it.
+    fn hello_with(is_admin: bool, sensor_driver: SensorDriverStatus) -> Hello {
+        Hello {
+            version: "1.1.0".into(),
+            protocol: Some(AGENT_PROTOCOL),
+            is_admin,
+            pid: Some(42),
+            sensor_driver: Some(sensor_driver),
+            fan_flag: None,
+        }
+    }
+
+    #[test]
+    fn an_announced_status_that_is_not_usable_is_shown_without_a_restart() {
+        // Not elevated, PawnIO missing: "missing" has precedence in the hello.
+        let mut s = AgentStatus::default();
+        apply_hello(&mut s, &hello_with(false, driver(Some("missing"))));
+        assert_eq!(s.limited_reasons, vec!["notElevated", "pawnIoMissing"]);
+        // PawnIO is installed: a new process would say "notElevated" only, and so does this one.
+        let not_elevated = driver(Some("notElevated"));
+        assert!(apply_driver_notice(&mut s, &not_elevated));
+        assert_eq!(s.limited_reasons, vec!["notElevated"]);
+        assert_eq!(s.missing_features, MISSING_NOT_ELEVATED.to_vec());
+        assert_eq!(s.sensor_driver.as_ref(), Some(&not_elevated));
+        assert_eq!(s.phase, Phase::Running);
+        assert!(!apply_driver_notice(&mut s, &not_elevated), "the same status again");
+
+        // Elevated, missing, then an old PawnIO: the UI names the old version.
+        let mut s = AgentStatus::default();
+        apply_hello(&mut s, &hello_with(true, driver(Some("missing"))));
+        let old = SensorDriverStatus {
+            version: Some("2.0.4".into()),
+            ..driver(Some("outdated"))
+        };
+        assert!(apply_driver_notice(&mut s, &old));
+        assert_eq!(s.limited_reasons, vec!["pawnIoOutdated"]);
+        assert_eq!(s.missing_features, MISSING_PAWNIO.to_vec());
+        // Removed again.
+        assert!(apply_driver_notice(&mut s, &driver(Some("missing"))));
+        assert_eq!(s.limited_reasons, vec!["pawnIoMissing"]);
+
+        // A usable driver is never shown as in use by a process that cannot use it.
+        let before = s.clone();
+        assert!(!apply_driver_notice(&mut s, &found("2.2.0")));
+        assert_eq!(s.sensor_driver, before.sensor_driver);
+        assert_eq!(s.limited_reasons, before.limited_reasons);
+        // Nor does anything "ok" slip through without a version.
+        let ok_without_version = SensorDriverStatus {
+            version: None,
+            ..found("2.2.0")
+        };
+        assert!(!apply_driver_notice(&mut s, &ok_without_version));
+
+        // Only a process that runs has a status to correct.
+        for phase in [
+            Phase::Starting,
+            Phase::Restarting,
+            Phase::Failed,
+            Phase::Stopped,
+        ] {
+            let mut down = AgentStatus {
+                phase,
+                ..AgentStatus::default()
+            };
+            assert!(!apply_driver_notice(&mut down, &not_elevated), "{phase:?}");
+            assert!(down.sensor_driver.is_none());
+        }
     }
 
     #[test]
