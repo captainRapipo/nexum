@@ -1,0 +1,7 @@
+{
+  "identifier": "net.nexum.monitor.devtest",
+  "mainBinaryName": "NexumDevTest",
+  "build": {
+    "features": ["devtest"]
+  }
+}
