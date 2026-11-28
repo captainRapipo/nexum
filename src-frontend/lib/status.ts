@@ -101,6 +101,17 @@ export function sensorsUp(agent: AgentStatus | null | undefined): boolean {
   return !!agent && agent.running && (agent.phase == null || agent.phase === "running");
 }
 
+/**
+ * [1.2.1] True when sensor reading is up, reports a usable PawnIO driver and the newest packet carries a
+ * value only that driver can deliver (CPU temperature or CPU power). The report alone says PawnIO is
+ * installed in a usable version; the value shows that it is really read (CONTRACT §5.4, the
+ * `SENSOR_DRIVER_FOUND_TEXT` toast).
+ */
+export function driverSensorsLive(agent: AgentStatus | null | undefined, latest: TelemetryPacket | null | undefined): boolean {
+  if (!agent || !sensorsUp(agent) || agent.sensorDriver?.ok !== true || !latest) return false;
+  return latest.cpu.packageTempC != null || latest.cpu.powerW != null;
+}
+
 /** [NEW 1.2] True only when Rust gave up restarting sensor reading: the one state the UI reports (CONTRACT §4.8.1). */
 export function sensorsFailed(agent: AgentStatus | null | undefined): boolean {
   return agent?.phase === "failed";

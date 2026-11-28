@@ -21,8 +21,10 @@ const SystemSpecContext = createContext<SystemSpecContextValue | null>(null);
 
 /**
  * Lazily fetches `get_system_spec` the first time a consumer mounts (WMI-heavy on the agent side;
- * Rust caches it). Re-fetches the cached value after an agent restart when the last answer had no
- * agent data.
+ * Rust caches it). [1.2.1] Asks again every time sensor reading comes (back) up after the details were
+ * requested once: what a spec contains depends on what that sensor reading could reach (CONTRACT
+ * §2.3.2, §5.4). A spec loaded without the PawnIO driver has no memory module details and no live
+ * timings, and it would keep saying so after the driver was found.
  */
 export function SystemSpecProvider({ children }: { children: ReactNode }) {
   const [spec, setSpec] = useState<SystemSpec | null>(null);
@@ -57,14 +59,19 @@ export function SystemSpecProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(() => load(true), [load]);
 
-  // Sensor reading came (back) up and our cached answer has none of its sections: ask again.
+  // Sensor reading came (back) up: the answer we hold was given by (or without) the previous one.
+  // Rust dropped its own copy when the new sensor reading started, so a plain load is a fresh read.
   const running = sensorsUp(agent);
   const prevRunning = useRef(running);
   useEffect(() => {
     const was = prevRunning.current;
     prevRunning.current = running;
-    if (!was && running && requested.current && spec && spec.cpu == null && spec.board == null) void load(false);
-  }, [running, spec, load]);
+    if (was || !running || !requested.current) return;
+    const again = () => void load(false);
+    // A request still in flight was sent before or during the restart: ask once more after it.
+    if (inflight.current) void inflight.current.then(again);
+    else again();
+  }, [running, load]);
 
   const value = useMemo<SystemSpecContextValue>(
     () => ({ spec, loading, error, refresh, ensureLoaded }),

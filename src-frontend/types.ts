@@ -407,9 +407,11 @@ export const SENSORS_DOWN_SHORT = "Sensors unavailable";
 
 /**
  * [1.2.1] The one toast shown when sensor reading comes back with a usable PawnIO driver after this
- * session saw it missing or too old (CONTRACT §2.3.2, §5.4). Exact text.
+ * session saw it missing or too old, once a value only that driver delivers has arrived (CONTRACT
+ * §2.3.2, §5.4). Exact text. It says "more", not "all": a motherboard chip Nexum does not know stays
+ * unread with any driver.
  */
-export const SENSOR_DRIVER_FOUND_TEXT = "PawnIO found. Nexum now reads all sensors.";
+export const SENSOR_DRIVER_FOUND_TEXT = "PawnIO found. Nexum now reads more sensors.";
 
 /** What a value needs in order to be readable (CONTRACT §4.5 resolveUnavailable). */
 export type FeatureNeed = "admin" | "pawnio" | "none";
@@ -435,7 +437,8 @@ export interface AgentHello {
  * [1.2.1] Shape of the sidecar `sensorDriverChanged` line (consumed by Rust only; mirrored for
  * documentation, CONTRACT §1.1). Written when the status a newly started sidecar would report differs
  * from the last one this process reported: PawnIO was installed, updated or removed while Nexum runs.
- * Rust restarts sensor reading for a usable driver (CONTRACT §2.3.2); the UI only sees the new hello.
+ * Rust restarts sensor reading for a usable driver, announced only while the driver is running; a status
+ * that is not usable is put into `AgentStatus` as it is (CONTRACT §2.3.2). The UI never sees this line.
  */
 export interface AgentSensorDriverChanged {
   type: "sensorDriverChanged";

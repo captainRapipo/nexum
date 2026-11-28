@@ -1,50 +1,63 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { api, errorMessage, PAWNIO_URL } from "../../lib/api";
-import { sensorsUp } from "../../lib/status";
+import { driverSensorsLive, sensorsUp } from "../../lib/status";
 import { useSettings } from "../../hooks/useSettings";
 import { useTelemetry } from "../../hooks/useTelemetryStream";
-import { SENSOR_DRIVER_FOUND_TEXT, type AgentStatus } from "../../types";
+import { SENSOR_DRIVER_FOUND_TEXT, type AgentStatus, type TelemetryPacket } from "../../types";
 import { Button, Modal } from "../ui";
 import { toast } from "./Toast";
 
 /**
- * [1.2.1] Says once that PawnIO was found (CONTRACT §2.3.2, §5.4): sensor reading is up again with a
- * usable driver after this session saw it missing or too old. Rust restarts sensor reading by itself
- * when the driver is installed while Nexum runs; "Restart sensor reading" leads to the same toast.
- * When Nexum is not the focused window (the PawnIO installer usually is), the toast waits until it is,
- * so it is not gone before anyone could read it.
+ * [1.2.1] Says once that PawnIO was found (CONTRACT §2.3.2, §5.4). Rust restarts sensor reading by
+ * itself when the driver is installed while Nexum runs; "Restart sensor reading" leads to the same toast.
+ *
+ * The toast is shown when three things hold at the same moment:
+ * - a sensor report of this session said PawnIO is missing or too old, and a later one says it is usable;
+ * - a reading only that driver delivers has arrived (`driverSensorsLive`), so the text is true and not
+ *   only a statement about what is installed;
+ * - the Nexum window has the focus (the PawnIO installer usually has it), so the toast is not gone
+ *   before anyone could read it.
+ * Whatever is missing is waited for, and the current state is looked at again every time: a toast that
+ * was waiting is dropped when the driver is reported missing again, and is not shown while sensor
+ * reading is down.
  */
-function useDriverFoundToast(agent: AgentStatus | null) {
+function useDriverFoundToast(agent: AgentStatus | null, latest: TelemetryPacket | null) {
   /** A running sensor report of this session said PawnIO is missing or too old. */
   const wasNeeded = useRef(false);
-  /** The toast is due as soon as the window has the focus. */
-  const due = useRef(false);
+  /** A usable driver was reported after that; the toast has not been shown yet. */
+  const pending = useRef(false);
+  /** The newest status and packet, for the focus handler. */
+  const now = useRef({ agent, latest });
+  now.current = { agent, latest };
 
-  useEffect(() => {
-    const onFocus = () => {
-      if (!due.current) return;
-      due.current = false;
-      toast(SENSOR_DRIVER_FOUND_TEXT, "ok");
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+  const showWhenTrue = useCallback(() => {
+    if (!pending.current) return;
+    if (!driverSensorsLive(now.current.agent, now.current.latest)) return;
+    if (!document.hasFocus()) return;
+    pending.current = false;
+    toast(SENSOR_DRIVER_FOUND_TEXT, "ok");
   }, []);
 
   useEffect(() => {
+    window.addEventListener("focus", showWhenTrue);
+    return () => window.removeEventListener("focus", showWhenTrue);
+  }, [showWhenTrue]);
+
+  useEffect(() => {
     // Starting or restarting says nothing about the driver: keep what the last report said.
-    if (!agent || !sensorsUp(agent)) return;
-    const reasons = agent.limitedReasons ?? [];
-    if (reasons.includes("pawnIoMissing") || reasons.includes("pawnIoOutdated")) {
-      wasNeeded.current = true;
-      due.current = false;
-      return;
+    if (agent && sensorsUp(agent)) {
+      const reasons = agent.limitedReasons ?? [];
+      if (reasons.includes("pawnIoMissing") || reasons.includes("pawnIoOutdated")) {
+        wasNeeded.current = true;
+        pending.current = false;
+      } else if (wasNeeded.current && agent.sensorDriver?.ok) {
+        wasNeeded.current = false;
+        pending.current = true;
+      }
     }
-    if (!wasNeeded.current || !agent.sensorDriver?.ok) return;
-    wasNeeded.current = false;
-    if (document.hasFocus()) toast(SENSOR_DRIVER_FOUND_TEXT, "ok");
-    else due.current = true;
-  }, [agent]);
+    showWhenTrue();
+  }, [agent, latest, showWhenTrue]);
 }
 
 /**
@@ -57,9 +70,9 @@ function useDriverFoundToast(agent: AgentStatus | null) {
  */
 export function PawnIoConsent() {
   const { settings, update, loaded } = useSettings();
-  const { agent } = useTelemetry();
+  const { agent, latest } = useTelemetry();
   const [saving, setSaving] = useState(false);
-  useDriverFoundToast(agent);
+  useDriverFoundToast(agent, latest);
 
   const reasons = agent?.running ? (agent.limitedReasons ?? []) : [];
   const outdated = reasons.includes("pawnIoOutdated");
