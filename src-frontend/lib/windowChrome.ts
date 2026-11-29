@@ -125,7 +125,8 @@ export function useWindowFrame(): WindowFrameState {
 // The caption buttons are mounted next to the app, outside the settings provider (so a fault in the
 // shell cannot remove them), yet the close button's name must say what a press does. The provider
 // publishes the setting here; the buttons read it. Rust decides what the close request really does.
-let closeAction: CloseAction = "minimize";
+// `null` until the settings have loaded: the button then carries the plain name "Close".
+let closeAction: CloseAction | null = null;
 const closeActionListeners = new Set<() => void>();
 
 /** Called by the settings provider whenever `Settings.closeAction` is known or changes. */
@@ -142,8 +143,8 @@ function subscribeCloseAction(listener: () => void): () => void {
   };
 }
 
-/** What a press on the close button does now. */
-export function useCloseAction(): CloseAction {
+/** What a press on the close button does now; `null` while the settings are still loading. */
+export function useCloseAction(): CloseAction | null {
   return useSyncExternalStore(subscribeCloseAction, () => closeAction, () => closeAction);
 }
 

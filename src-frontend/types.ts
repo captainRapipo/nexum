@@ -126,12 +126,13 @@ export const WINDOW_TEXT = {
  * [1.2.1] Tooltip and accessible name of the right-most caption button, which asks the window to close.
  * What the press does depends on `Settings.closeAction`, and the name says it (CONTRACT §4.6.1):
  * "Close" keeps its Windows meaning only where it quits, so the name stays truthful in the other two.
+ * Before the settings load the button also says "Close" (`WINDOW_TEXT.close`).
  * The first button is already named "Minimize", so this one says what it keeps instead of repeating it.
  */
 export const CLOSE_BUTTON_NAME: Record<CloseAction, string> = {
   minimize: "Close to taskbar",
   tray: "Close to tray",
-  quit: "Close",
+  quit: WINDOW_TEXT.close,
 };
 
 /**
@@ -164,7 +165,7 @@ export const QUIT_TEXT = {
   confirmTitle: "Quit Nexum?",
   confirmButton: "Quit Nexum",
   cancelButton: "Keep running",
-  fans: "Fans are under manual control. Quitting hands them back to the motherboard.",
+  fans: "Fans may be under manual control. Quitting hands them back to the motherboard.",
   cleanup: "A cache cleanup is running. Quitting stops it.",
   driverBackup: "A driver backup is running. Quitting stops it.",
   update: "An update is being downloaded or installed. Quitting stops it.",

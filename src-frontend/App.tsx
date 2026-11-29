@@ -16,7 +16,7 @@ import {
 } from "react";
 import { RotateCcw } from "lucide-react";
 import { FKEY_MAP, PAGE_KIND, VIEW_ORDER, VIEW_TITLES, type NavRequest, type NavTarget, type ViewId } from "./types";
-import { api, isTauri, subscribe } from "./lib/api";
+import { isTauri, subscribe } from "./lib/api";
 import { cn } from "./lib/format";
 import { isViewId, NAV_EVENT, parseNavPayload, RESCAN_EVENT, setPendingFocus } from "./lib/nav";
 import { SettingsProvider, useSettings } from "./hooks/useSettings";
@@ -363,12 +363,9 @@ function Shell() {
     return () => window.clearTimeout(t);
   }, []);
 
-  // Keep the backend's poll interval in step with the saved setting on start.
-  useEffect(() => {
-    if (!isTauri) return;
-    api.setPollInterval(settings.pollIntervalMs).catch(() => undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, after settings load
-  }, []);
+  // The core reads the saved poll interval itself when it starts (settings::effective_poll_ms), and
+  // the mock follows the settings (mock.ts). Nothing is pushed on mount: that ran before the settings
+  // had loaded, and set_poll_interval persists, so it overwrote a saved interval with the default.
 
   // A new view starts at its top.
   const mainRef = useRef<HTMLElement>(null);

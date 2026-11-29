@@ -98,7 +98,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // The close button (mounted outside this provider) names what a press does.
-  useEffect(() => publishCloseAction(settings.closeAction), [settings.closeAction]);
+  // Not before the load: until then `settings` is the defaults, and a saved "quit" would read "minimize".
+  useEffect(() => {
+    if (loaded) publishCloseAction(settings.closeAction);
+  }, [loaded, settings.closeAction]);
 
   const value = useMemo<SettingsContextValue>(
     () => ({ settings, update, loaded, error }),

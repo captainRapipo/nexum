@@ -146,7 +146,7 @@ export function CaptionButtons() {
       >
         {maximized ? RESTORE : MAXIMIZE}
       </CaptionButton>
-      <CaptionButton label={CLOSE_BUTTON_NAME[closeAction]} onPress={press(windowActions.close)} danger dimmed={!active} quiet={quiet}>
+      <CaptionButton label={closeAction ? CLOSE_BUTTON_NAME[closeAction] : WINDOW_TEXT.close} onPress={press(windowActions.close)} danger dimmed={!active} quiet={quiet}>
         {CLOSE}
       </CaptionButton>
     </div>

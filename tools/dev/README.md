@@ -103,7 +103,8 @@ More:
 - `build -SkipSidecar` reuses the sidecar from an earlier build.
 - `start -Minimized` passes `--minimized`: the window exists and stays hidden in the tray.
   `again` then shows it; `again -Minimized` must leave it as it is. `again` reports the second
-  process (it must exit by itself, exit code 0) and the status of the first.
+  process (it must exit by itself; `handedOver` is the check, and its exit code is 0 or `null` when
+  the process was gone before the rig could read it) and the status of the first.
 - `start -Show noactivate` shows the window without the focus, under the active window.
   `start -Port 9444` uses another DevTools port. `start -StartupFrames 60 -OutDir C:\out` also takes 60 window
   frames back to back from the moment the window appears (`startup-NNN-<ms>ms.png` and
