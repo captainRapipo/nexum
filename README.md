@@ -192,7 +192,7 @@ Sensors → **Log to CSV** (or the tray menu → *Start sensor log*). Nexum writ
 
 ## Health alerts, notifications and the tray
 
-Alerts are evaluated by Nexum's core, so they also work while the window is hidden. Temperature alerts fire only on
+Alerts are evaluated by Nexum's core, so they also work while the window is hidden or minimized. Temperature alerts fire only on
 **sustained** readings (every sample of the last 60 s at or above the threshold, configurable 10–600 s), never on
 spikes, and clear 3 °C below the threshold.
 
@@ -209,6 +209,13 @@ All thresholds except drive health can be changed in Settings → Alerts. **Desk
 default): Nexum notifies when an alert starts or becomes critical while its window is hidden or in the background, at
 most once per alert every 30 minutes, and groups bursts. The **tray tooltip** shows the alert count and up to four of
 your pinned sensors (or CPU and GPU temperature). Updates never use notifications.
+
+**The X button.** By default X **minimizes** Nexum to the taskbar, so the window never disappears from it, and the
+taskbar button brings it back. Settings → Startup and tray → *When I click X* can also hide it to the tray (the tray
+icon then shows it again, and the tooltip above applies) or quit it. *Quit Nexum* in the same place, and the tray menu's
+*Quit Nexum*, always quit; Settings asks first only when fans are under manual control or a cleanup, driver backup or
+update is running. Alt+F4 and the taskbar's *Close window* do what X does. Windows shutting down or signing out is never
+held up by this. If you turned off the old *Minimize to system tray* setting, X now quits, as it did.
 
 **CPU limits** come from AMD's published "Max. Operating Temperature (Tjmax)", not a global 85 °C:
 

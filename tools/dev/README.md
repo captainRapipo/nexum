@@ -217,7 +217,7 @@ foreground window.
   process id in `status`.
 - **Who asked it to quit.** `build\devtest\nexum.log` gets a line with the time (UTC) for
   every way the build can be closed: the rig's quit file, the tray menu's Quit, a close
-  request (and whether it hid the window or quit), a close asked by a window message (Alt+F4,
+  request (and whether it minimized the window, hid it to the tray or quit), a close asked by a window message (Alt+F4,
   the taskbar, another program), the end of the Windows session, and the exit itself. A
   second launch and an activation of the window are written down too.
 - **`resize`** is the one call that changes another process's window: `SetWindowPos` with

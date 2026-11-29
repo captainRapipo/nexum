@@ -19,6 +19,9 @@ The section of a version is also what the app shows under "what changed" when it
 - A compact layout for small windows (1280 x 800).
 - One title bar instead of two: the toolbar is the window's title bar, with Minimize, Maximize and Close at its right
   end. Drag the window by the toolbar or by the top of the sidebar; double-click there to maximize.
+- The X button now minimizes Nexum to the taskbar, so the window never disappears from it. Settings has "When I click X"
+  (Minimize, Hide to tray or Quit) and a "Quit Nexum" button. If you had turned off "Minimize to system tray", X still
+  quits.
 - The installer carries the Nexum logo, says on its first page what Nexum does, and uses plainer words in its
   messages.
 
