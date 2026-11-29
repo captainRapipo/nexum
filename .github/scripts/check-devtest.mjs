@@ -9,13 +9,15 @@
 //   * src-tauri/tauri.conf.json is the shipped identity: identifier net.nexum.monitor,
 //     mainBinaryName and productName Nexum, no build.features;
 //   * tools/dev/tauri.devtest.conf.json (when present) uses another identifier and binary name
-//     and is the only place that turns the feature on;
+//     and is the only place that turns the feature on; if it redefines the window, that window
+//     is the shipped one except for its title and `focus: false`;
 //   * src-tauri/Cargo.toml does not enable `devtest` by default;
 //   * src-tauri/build.rs links the application with requireAdministrator, and asInvoker only
 //     behind the feature, which it refuses in a release profile;
 //   * src-tauri/src/devtest.rs does not compile without debug assertions, and every use of it
 //     in the other sources sits behind `#[cfg(feature = "devtest")]`;
-//   * no workflow, CI script or npm script passes cargo features or names the test rig.
+//   * no workflow, CI script or npm script passes cargo features (long or short form), sets the
+//     Tauri config from the environment, or names the test rig or the feature in any way.
 //
 // Binary mode (build job):    node .github/scripts/check-devtest.mjs --exe <Nexum.exe>
 //   * every requestedExecutionLevel in the file is requireAdministrator (there is at least one);
@@ -58,6 +60,7 @@ export function checkSources(root) {
   // 1. The shipped identity.
   const confRel = "src-tauri/tauri.conf.json";
   const confText = read(confRel);
+  let shipped = null;
   if (confText == null) {
     add(confRel, "missing");
   } else {
@@ -67,6 +70,7 @@ export function checkSources(root) {
     } catch (e) {
       add(confRel, `not valid JSON: ${e.message}`);
     }
+    shipped = conf;
     if (conf) {
       if (conf.identifier !== SHIPPED_IDENTIFIER) add(confRel, `identifier is '${conf.identifier}', the shipped identifier is '${SHIPPED_IDENTIFIER}'`);
       if (conf.mainBinaryName !== "Nexum") add(confRel, `mainBinaryName is '${conf.mainBinaryName}', expected 'Nexum'`);
@@ -89,6 +93,28 @@ export function checkSources(root) {
       if (dev.identifier !== DEVTEST_IDENTIFIER) add(devRel, `identifier is '${dev.identifier}', expected '${DEVTEST_IDENTIFIER}'`);
       if (!dev.mainBinaryName || dev.mainBinaryName === "Nexum") add(devRel, "mainBinaryName must differ from the shipped 'Nexum'");
       if (dev.bundle !== undefined || dev.plugins !== undefined) add(devRel, "the test config must not touch bundle or plugins");
+      // The test window is the shipped window. A config override replaces the whole window list,
+      // so a copy could drift: only the title and `focus` may differ (tools/dev/README.md, "Focus").
+      if (dev.app !== undefined) {
+        const keys = Object.keys(dev.app ?? {});
+        if (keys.length !== 1 || keys[0] !== "windows") add(devRel, "the test config may set app.windows and nothing else under app");
+        const testWindows = dev.app?.windows;
+        const shippedWindows = shipped?.app?.windows;
+        if (!Array.isArray(testWindows) || testWindows.length !== 1 || !Array.isArray(shippedWindows) || shippedWindows.length !== 1) {
+          add(devRel, "app.windows must hold exactly one window, like the shipped config");
+        } else {
+          const { title: testTitle, focus: testFocus, ...testRest } = testWindows[0];
+          const { title: shippedTitle, ...shippedRest } = shippedWindows[0];
+          if (typeof testTitle !== "string" || testTitle === "" || testTitle === shippedTitle) add(devRel, "the test window needs a title of its own (not the shipped one)");
+          if (testFocus !== false) add(devRel, "the test window must be created with focus: false");
+          const names = [...new Set([...Object.keys(testRest), ...Object.keys(shippedRest)])].sort();
+          for (const name of names) {
+            if (JSON.stringify(testRest[name]) !== JSON.stringify(shippedRest[name])) {
+              add(devRel, `app.windows[0].${name} is ${JSON.stringify(testRest[name])}, the shipped window has ${JSON.stringify(shippedRest[name])}: the test window may differ in title and focus only`);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -157,11 +183,17 @@ export function checkSources(root) {
   }
 
   // 6. CI and npm never build or name the test rig.
+  // The last two close the gaps the long-form pattern leaves: cargo's `-F devtest`, the Tauri
+  // CLI's `-f devtest`, and a features list inside an inline `--config` or in TAURI_CONFIG.
+  // (`-f` alone cannot be banned: too many other tools use it.) This script's own name is the
+  // one place where the word may appear.
   const BANNED = [
     [/--(?:all-)?features\b/, "passes cargo features"],
     [/tauri\.devtest\.conf/, "names the test config"],
     [/\btools[\\/]dev\b/, "names the test rig"],
     [/NEXUM_DEVTEST|CARGO_FEATURE_DEVTEST/, "names a test-build variable"],
+    [/\bTAURI_CONFIG\b/, "sets the Tauri config from the environment"],
+    [/(?<!check-)devtest/i, "names the test build or its cargo feature"],
   ];
   const scan = (rel, text) => {
     text.split(/\r?\n/).forEach((line, i) => {

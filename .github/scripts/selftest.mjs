@@ -421,9 +421,12 @@ const DEVTEST_BUILD_RS = [
   "}",
   "",
 ].join("\n");
+const SHIPPED_WINDOW = { label: "main", title: "Nexum", width: 1600, height: 960, decorations: false, shadow: true, visible: false };
+const DEVTEST_WINDOW = { ...SHIPPED_WINDOW, title: "Nexum test build", focus: false };
+const DEVTEST_CONF = { identifier: "net.nexum.monitor.devtest", mainBinaryName: "NexumDevTest", build: { features: ["devtest"] } };
 const devtestTree = (extra = {}) => ({
-  "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Nexum", mainBinaryName: "Nexum", identifier: "net.nexum.monitor", build: { frontendDist: "../dist" } }),
-  "tools/dev/tauri.devtest.conf.json": JSON.stringify({ identifier: "net.nexum.monitor.devtest", mainBinaryName: "NexumDevTest", build: { features: ["devtest"] } }),
+  "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Nexum", mainBinaryName: "Nexum", identifier: "net.nexum.monitor", build: { frontendDist: "../dist" }, app: { withGlobalTauri: false, windows: [SHIPPED_WINDOW] } }),
+  "tools/dev/tauri.devtest.conf.json": JSON.stringify({ ...DEVTEST_CONF, app: { windows: [DEVTEST_WINDOW] } }),
   "src-tauri/Cargo.toml": '[package]\nname = "nexum"\n\n[features]\ndevtest = ["windows/Win32_UI_WindowsAndMessaging"]\n\n[dependencies]\ntauri = { version = "2", features = ["tray-icon"] }\n',
   "src-tauri/build.rs": DEVTEST_BUILD_RS,
   "src-tauri/src/devtest.rs": '#[cfg(not(debug_assertions))]\ncompile_error!("debug only");\npub fn guard() {}\n',
@@ -432,6 +435,12 @@ const devtestTree = (extra = {}) => ({
   ".github/scripts/smoke.ps1": "Write-Host 'ok'\n",
   "package.json": '{ "scripts": { "tauri": "tauri", "build": "tsc -b && vite build" } }',
   ...extra,
+});
+test("check-devtest: a test config that leaves the window alone passes", () => {
+  const dir = fixture(devtestTree({ "tools/dev/tauri.devtest.conf.json": JSON.stringify(DEVTEST_CONF) }));
+  const problems = checkSources(dir);
+  rmSync(dir, { recursive: true, force: true });
+  eq(problems, [], "findings");
 });
 test("check-devtest: the shipped tree with the test rig next to it passes", () => {
   const dir = fixture(devtestTree());
@@ -455,6 +464,14 @@ for (const [name, patch, re] of [
   ["a workflow that passes cargo features", { ".github/workflows/build.yml": "jobs:\n  build:\n    steps:\n      - run: npm run tauri -- build --features devtest\n" }, /passes cargo features/],
   ["a workflow that uses the test config", { ".github/workflows/release.yml": "jobs:\n  build:\n    steps:\n      - run: npm run tauri -- build --config tools/dev/tauri.devtest.conf.json\n" }, /names the test config/],
   ["a CI script that runs the test rig", { ".github/scripts/smoke.ps1": "pwsh tools/dev/devtest.ps1 build\n" }, /names the test rig/],
+  ["a workflow that passes the feature in cargo's short form", { ".github/workflows/build.yml": "jobs:\n  build:\n    steps:\n      - run: cargo build -F devtest\n" }, /names the test build or its cargo feature/],
+  ["a workflow that passes the feature in the Tauri CLI's short form", { ".github/workflows/build.yml": "jobs:\n  build:\n    steps:\n      - run: npm run tauri -- build --debug -f devtest\n" }, /names the test build or its cargo feature/],
+  ["an npm script with the feature in an inline config", { "package.json": JSON.stringify({ scripts: { rig: 'tauri build --debug --config {"build":{"features":["devtest"]}}' } }) }, /names the test build or its cargo feature/],
+  ["a workflow that sets the Tauri config from the environment", { ".github/workflows/build.yml": "jobs:\n  build:\n    env:\n      TAURI_CONFIG: '{}'\n    steps:\n      - run: npm run tauri -- build\n" }, /Tauri config from the environment/],
+  ["a test window that is not the shipped window", { "tools/dev/tauri.devtest.conf.json": JSON.stringify({ ...DEVTEST_CONF, app: { windows: [{ ...DEVTEST_WINDOW, decorations: true }] } }) }, /app\.windows\[0\]\.decorations/],
+  ["a test window with the shipped title", { "tools/dev/tauri.devtest.conf.json": JSON.stringify({ ...DEVTEST_CONF, app: { windows: [{ ...DEVTEST_WINDOW, title: "Nexum" }] } }) }, /title of its own/],
+  ["a test window that takes the focus", { "tools/dev/tauri.devtest.conf.json": JSON.stringify({ ...DEVTEST_CONF, app: { windows: [{ ...SHIPPED_WINDOW, title: "Nexum test build" }] } }) }, /focus: false/],
+  ["a test config that changes more of the app than the window", { "tools/dev/tauri.devtest.conf.json": JSON.stringify({ ...DEVTEST_CONF, app: { withGlobalTauri: true, windows: [DEVTEST_WINDOW] } }) }, /nothing else under app/],
   ["an npm script that sets a test-build variable", { "package.json": '{ "scripts": { "tauri": "cross-env NEXUM_DEVTEST_SHOW=background tauri" } }' }, /names a test-build variable/],
 ]) {
   test(`check-devtest: fails on ${name}`, () => {
