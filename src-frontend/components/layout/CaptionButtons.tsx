@@ -4,9 +4,9 @@
 // while a dialog or sheet is open, as with a native title bar. The toolbar keeps their width free.
 // main.tsx mounts them next to the app, so a fault in the shell cannot remove them.
 import { useEffect, useState, type ReactNode } from "react";
-import { WINDOW_TEXT } from "../../types";
+import { CLOSE_BUTTON_NAME, WINDOW_TEXT } from "../../types";
 import { cn } from "../../lib/format";
-import { CAPTION_MODE, useWindowFrame, windowActions } from "../../lib/windowChrome";
+import { CAPTION_MODE, useCloseAction, useWindowFrame, windowActions } from "../../lib/windowChrome";
 
 /**
  * 14 px glyph on a 14-unit grid: one unit is one CSS pixel and the stroke is 1 px. The straight
@@ -81,6 +81,7 @@ const LAYER = "fixed top-0 right-0 z-[200] flex select-none";
 
 export function CaptionButtons() {
   const { maximized, active } = useWindowFrame();
+  const closeAction = useCloseAction();
   const [quiet, setQuiet] = useState(false);
 
   useEffect(() => {
@@ -114,7 +115,7 @@ export function CaptionButtons() {
     );
   }
 
-  // A press on Minimize, Close (to the tray) or Maximize takes the window or the button away from
+  // A press on Minimize, Close (to the taskbar or the tray) or Maximize takes the window or the button away from
   // under the pointer, and the page hears of a pointer that left only with the next pointer event:
   // the hover look would stay on the button until then (a red Close after "Show Nexum", a
   // highlighted Minimize after a restore from the taskbar). So the hover look is switched off by
@@ -145,7 +146,7 @@ export function CaptionButtons() {
       >
         {maximized ? RESTORE : MAXIMIZE}
       </CaptionButton>
-      <CaptionButton label={WINDOW_TEXT.close} onPress={press(windowActions.close)} danger dimmed={!active} quiet={quiet}>
+      <CaptionButton label={CLOSE_BUTTON_NAME[closeAction]} onPress={press(windowActions.close)} danger dimmed={!active} quiet={quiet}>
         {CLOSE}
       </CaptionButton>
     </div>

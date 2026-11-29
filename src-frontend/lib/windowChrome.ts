@@ -8,9 +8,10 @@
 // The CSS `app-region` property is deliberately not used: an `app-region: drag` box swallows every
 // pointer event inside it whatever is drawn on top (a dialog, the status list), which the toolbar's
 // controls and the scrims cannot live with.
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "./api";
+import type { CloseAction } from "../types";
 
 /**
  * Who draws the caption buttons:
@@ -117,6 +118,35 @@ export function useWindowFrame(): WindowFrameState {
   return state;
 }
 
+/* ------------------------------------------------------------------ */
+/* What the close button does ([1.2.1], Settings.closeAction)           */
+/* ------------------------------------------------------------------ */
+
+// The caption buttons are mounted next to the app, outside the settings provider (so a fault in the
+// shell cannot remove them), yet the close button's name must say what a press does. The provider
+// publishes the setting here; the buttons read it. Rust decides what the close request really does.
+let closeAction: CloseAction = "minimize";
+const closeActionListeners = new Set<() => void>();
+
+/** Called by the settings provider whenever `Settings.closeAction` is known or changes. */
+export function publishCloseAction(next: CloseAction): void {
+  if (next === closeAction) return;
+  closeAction = next;
+  closeActionListeners.forEach((l) => l());
+}
+
+function subscribeCloseAction(listener: () => void): () => void {
+  closeActionListeners.add(listener);
+  return () => {
+    closeActionListeners.delete(listener);
+  };
+}
+
+/** What a press on the close button does now. */
+export function useCloseAction(): CloseAction {
+  return useSyncExternalStore(subscribeCloseAction, () => closeAction, () => closeAction);
+}
+
 function report(what: string) {
   return (err: unknown) => console.warn(`[nexum] window ${what} failed`, err);
 }
@@ -131,7 +161,7 @@ export const windowActions = {
   },
   /**
    * Asks the window to close: the same request as Alt+F4 or the taskbar's Close, so Rust decides
-   * between hiding to the tray (`Settings.minimizeToTray`) and quitting (CONTRACT §2.2).
+   * between minimizing, hiding to the tray and quitting (`Settings.closeAction`, CONTRACT §2.2).
    */
   close(): void {
     if (isTauri) getCurrentWindow().close().catch(report("close"));

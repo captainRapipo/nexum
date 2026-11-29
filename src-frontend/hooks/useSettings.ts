@@ -1,5 +1,6 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage, onSettingsSaved } from "../lib/api";
+import { publishCloseAction } from "../lib/windowChrome";
 import { DEFAULT_ALERT_SETTINGS, DEFAULT_SETTINGS, type Settings } from "../types";
 
 export interface SettingsContextValue {
@@ -95,6 +96,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       pending.current--;
     }
   }, []);
+
+  // The close button (mounted outside this provider) names what a press does.
+  useEffect(() => publishCloseAction(settings.closeAction), [settings.closeAction]);
 
   const value = useMemo<SettingsContextValue>(
     () => ({ settings, update, loaded, error }),

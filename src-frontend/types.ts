@@ -123,6 +123,64 @@ export const WINDOW_TEXT = {
 } as const;
 
 /**
+ * [1.2.1] Tooltip and accessible name of the right-most caption button, which asks the window to close.
+ * What the press does depends on `Settings.closeAction`, and the name says it (CONTRACT §4.6.1):
+ * "Close" keeps its Windows meaning only where it quits, so the name stays truthful in the other two.
+ * The first button is already named "Minimize", so this one says what it keeps instead of repeating it.
+ */
+export const CLOSE_BUTTON_NAME: Record<CloseAction, string> = {
+  minimize: "Close to taskbar",
+  tray: "Close to tray",
+  quit: "Close",
+};
+
+/**
+ * [1.2.1] Settings › Startup and tray › "When I click X" (CONTRACT §2.2 `closeAction`, §4.8) and the
+ * "Quit Nexum" action beside it. The wording is plain: what happens to the window, and where to find it.
+ */
+export const CLOSE_ACTION_TEXT = {
+  label: "When I click X",
+  options: [
+    { value: "minimize", label: "Minimize", title: "The X button minimizes Nexum to the taskbar" },
+    { value: "tray", label: "Hide to tray", title: "The X button hides Nexum in the system tray" },
+    { value: "quit", label: "Quit", title: "The X button quits Nexum" },
+  ],
+  /** One line per choice, shown under the control. */
+  help: {
+    minimize: "Nexum stays in the taskbar. Click its taskbar button to open it again.",
+    tray: "Nexum keeps monitoring in the background. Open it again from the tray icon. The tray tooltip shows your pinned sensors.",
+    quit: "Nexum closes and stops monitoring.",
+  },
+} as const satisfies {
+  label: string;
+  options: ReadonlyArray<{ value: CloseAction; label: string; title: string }>;
+  help: Record<CloseAction, string>;
+};
+
+export const QUIT_TEXT = {
+  label: "Quit Nexum",
+  description: "Closes Nexum completely, whichever way X is set. It is also in the tray menu.",
+  /** The confirmation, only when quitting would interrupt something. */
+  confirmTitle: "Quit Nexum?",
+  confirmButton: "Quit Nexum",
+  cancelButton: "Keep running",
+  fans: "Fans are under manual control. Quitting hands them back to the motherboard.",
+  cleanup: "A cache cleanup is running. Quitting stops it.",
+  driverBackup: "A driver backup is running. Quitting stops it.",
+  update: "An update is being downloaded or installed. Quitting stops it.",
+  /** Shown when the quit request itself fails. */
+  failed: "Nexum could not quit. Try the tray menu.",
+} as const;
+
+/** [1.2.1] What quitting would interrupt right now (`get_quit_blockers`). Same members as Rust's `QuitBlockers`. */
+export interface QuitBlockers {
+  fans: boolean;
+  cleanup: boolean;
+  driverBackup: boolean;
+  update: boolean;
+}
+
+/**
  * [1.2.1] What the window says when the shell itself cannot be drawn (CONTRACT §4.6.1 "Window chrome",
  * "When drawing fails"): shown by `RootErrorBoundary` under a strip that still moves the window.
  */
@@ -1532,9 +1590,17 @@ export type UpdateChannel = "stable" | "preview";
 /** [NEW 1.2] "default" = the channel this build was made for (UpdateState.buildChannel). */
 export type UpdateChannelSetting = "default" | UpdateChannel;
 
+/** [1.2.1] "minimize": to the taskbar (default). "tray": hide to the tray icon. "quit": quit Nexum. */
+export type CloseAction = "minimize" | "tray" | "quit";
+
 export interface Settings {
   launchOnStartup: boolean;
-  minimizeToTray: boolean;
+  /**
+   * [1.2.1] What the window's close request does: the caption X, Alt+F4 and the taskbar's "Close window"
+   * (CONTRACT §2.2). Replaces the boolean `minimizeToTray`, which Rust migrates on load (true → "minimize",
+   * false → "quit") and never writes again.
+   */
+  closeAction: CloseAction;
   pollIntervalMs: number;
   includeBrowserCaches: boolean;
   confirmBeforePurge: boolean;
@@ -1580,7 +1646,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   launchOnStartup: false,
-  minimizeToTray: true,
+  closeAction: "minimize",
   pollIntervalMs: 1000,
   includeBrowserCaches: false,
   confirmBeforePurge: true,

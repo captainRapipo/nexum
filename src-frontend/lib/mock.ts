@@ -37,6 +37,7 @@ import type {
   AgentAck,
   AgentStatus,
   AlertSettings,
+  CloseAction,
   CpuLimitInfo,
   DiskLink,
   DiskTelemetry,
@@ -68,6 +69,7 @@ import type {
   MemorySpec,
   PhysicalDisk,
   PresentingProcess,
+  QuitBlockers,
   PurgeCategoryResult,
   PurgeProgress,
   PurgeResult,
@@ -298,6 +300,14 @@ function dedupe(list: unknown, max: number, keepLast = false): string[] {
   return keepLast ? out.slice(-max) : out.slice(0, max);
 }
 
+/** Same rule as Rust: a valid `closeAction` wins; else the pre-1.2.1 `minimizeToTray` (true → minimize, false → quit); else minimize. */
+function sanitizeCloseAction(input: Partial<Settings> & { minimizeToTray?: unknown }): CloseAction {
+  const v = input.closeAction;
+  if (v === "minimize" || v === "tray" || v === "quit") return v;
+  if (input.minimizeToTray === false) return "quit";
+  return DEFAULT_SETTINGS.closeAction;
+}
+
 function sanitizeSettings(input: Partial<Settings>): Settings {
   const d = DEFAULT_SETTINGS;
   const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
@@ -338,7 +348,7 @@ function sanitizeSettings(input: Partial<Settings>): Settings {
         : d.recycleMinAgeDays;
   return {
     launchOnStartup: bool(input.launchOnStartup, d.launchOnStartup),
-    minimizeToTray: bool(input.minimizeToTray, d.minimizeToTray),
+    closeAction: sanitizeCloseAction(input),
     pollIntervalMs: poll,
     includeBrowserCaches: bool(input.includeBrowserCaches, d.includeBrowserCaches),
     confirmBeforePurge: bool(input.confirmBeforePurge, d.confirmBeforePurge),
@@ -4335,6 +4345,23 @@ export const mockBackend = {
     }
     setFailsafe({ ...FAILSAFE_OFF });
     return { ...failsafeState };
+  },
+
+  /** [1.2.1] What quitting would interrupt. The preview has no driver backup that outlives its call. */
+  async getQuitBlockers(): Promise<QuitBlockers> {
+    await sleep(20);
+    return {
+      fans: fan.manualActive || fan.failsafe || fan.override,
+      cleanup: purgeRunning,
+      driverBackup: false,
+      update: upd.state === "downloading" || upd.state === "ready" || upd.state === "installing",
+    };
+  },
+
+  /** [1.2.1] The preview cannot close its tab: it says so in the console and stays. */
+  async quitApp(): Promise<void> {
+    await sleep(60);
+    console.info("[nexum mock] quit_app: the desktop app would quit here");
   },
 
   async restartAsAdmin(): Promise<void> {

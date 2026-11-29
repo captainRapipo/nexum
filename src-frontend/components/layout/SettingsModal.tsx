@@ -2,17 +2,21 @@
 // wells, graphite controls. The preferences are saved with Save; the Updates section and the sensor
 // actions apply at once (they are actions and consent, not preferences to stage).
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { ExternalLink, RotateCcw, ShieldCheck } from "lucide-react";
+import { ExternalLink, Power, RotateCcw, ShieldCheck } from "lucide-react";
 import {
+  CLOSE_ACTION_TEXT,
   CPU_DEFAULT_LIMIT_C,
   DEFAULT_ALERT_SETTINGS,
   GPU_HOTSPOT_CRIT_DEFAULT_C,
   GPU_MEM_JUNCTION_CRIT_DEFAULT_C,
+  QUIT_TEXT,
   RECYCLE_AGE_OPTIONS,
   SENSOR_LOG_INTERVALS_MS,
   UPDATE_TEXT,
   type AlertSettings,
+  type CloseAction,
   type CpuLimitInfo,
+  type QuitBlockers,
   type Settings,
   type UpdateCheckMode,
 } from "../../types";
@@ -60,7 +64,7 @@ const RECYCLE_OPTIONS = RECYCLE_AGE_OPTIONS.map((d) => ({
 /** Fields edited in this dialog. Only these are saved, so labels / pins changed elsewhere are never overwritten. */
 const SETTING_KEYS = [
   "launchOnStartup",
-  "minimizeToTray",
+  "closeAction",
   "pollIntervalMs",
   "includeBrowserCaches",
   "confirmBeforePurge",
@@ -411,6 +415,36 @@ export function SettingsModal({ open, onClose, onViewUpdate }: SettingsModalProp
     }
   };
 
+  // Quit Nexum: straight away, unless something would be interrupted (then it asks first).
+  const [quitting, setQuitting] = useState(false);
+  const [quitAsk, setQuitAsk] = useState<QuitBlockers | null>(null);
+  const quitNow = async () => {
+    setQuitting(true);
+    try {
+      await api.quitApp();
+    } catch (err) {
+      console.warn("[nexum] quit failed", err);
+      toast(QUIT_TEXT.failed, "warn");
+    } finally {
+      setQuitting(false);
+    }
+  };
+  const handleQuit = async () => {
+    setQuitting(true);
+    let blockers: QuitBlockers;
+    try {
+      blockers = await api.getQuitBlockers();
+    } catch (err) {
+      console.warn("[nexum] quit check failed", err);
+      toast(QUIT_TEXT.failed, "warn");
+      setQuitting(false);
+      return;
+    }
+    setQuitting(false);
+    if (blockers.fans || blockers.cleanup || blockers.driverBackup || blockers.update) setQuitAsk(blockers);
+    else await quitNow();
+  };
+
   const handleElevate = async () => {
     try {
       await api.restartAsAdmin();
@@ -438,264 +472,305 @@ export function SettingsModal({ open, onClose, onViewUpdate }: SettingsModalProp
   const mjCrit = alerts.gpuMemJunctionC ?? GPU_MEM_JUNCTION_CRIT_DEFAULT_C;
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Settings"
-      subtitle="Startup, readings, alerts, updates, frame capture and cache cleanup"
-      size="xl"
-      footer={
-        <>
-          <div className="min-w-0 flex-1 truncate text-callout">
-            {saveError ? (
-              <span className="inline-flex items-center gap-1.5 text-crit" role="alert">
-                <StatusIcon tone="crit" size={14} />
-                {saveError}
-              </span>
-            ) : dirty ? (
-              <span className="text-ink">Unsaved changes</span>
-            ) : (
-              <span className="text-ink-3">All changes saved</span>
-            )}
-          </div>
-          <Button className="min-w-24" onClick={onClose} disabled={saving}>
-            Cancel
-          </Button>
-          {/* The dialog's default button: the one primary on screen while Settings is open. */}
-          <Button variant="primary" className="min-w-24" onClick={() => void handleSave()} loading={saving} disabled={!dirty}>
-            Save
-          </Button>
-        </>
-      }
-    >
-      <div className="grid grid-cols-2 items-start gap-x-5 gap-y-4">
-        <div className="flex min-w-0 flex-col gap-4">
-          <Section title="Startup and tray">
-            <Toggle
-              label="Launch Nexum on Windows startup"
-              description="Task Scheduler entry with highest privileges, so no UAC prompt at boot."
-              checked={draft.launchOnStartup}
-              onChange={(v) => set("launchOnStartup", v)}
-            />
-            <Toggle
-              label="Start minimized"
-              description="Open straight to the system tray."
-              checked={draft.startMinimized}
-              onChange={(v) => set("startMinimized", v)}
-            />
-            <Toggle
-              label="Minimize to system tray"
-              description="Keep monitoring in the background when the window is closed. The tray tooltip shows your pinned sensors."
-              checked={draft.minimizeToTray}
-              onChange={(v) => set("minimizeToTray", v)}
-            />
-          </Section>
-
-          <Section title="Readings">
-            <StackedRow label="Poll interval" description="How often Nexum reads the sensors.">
-              <Segmented
-                ariaLabel="Poll interval"
-                size="sm"
-                value={draft.pollIntervalMs}
-                options={POLL_OPTIONS}
-                onChange={(v) => set("pollIntervalMs", v)}
-                className="w-full [&>button]:flex-1 [&>button]:justify-center"
-              />
-            </StackedRow>
-            <FieldRow label="Temperature unit">
-              <Segmented
-                ariaLabel="Temperature unit"
-                size="sm"
-                value={draft.tempUnit}
-                options={UNIT_OPTIONS}
-                onChange={(v) => set("tempUnit", v)}
-              />
-            </FieldRow>
-            <Toggle
-              label="Hide unused sensors"
-              description="Sensors view: hide sensors with no reading, and fans or voltages that never reported a value."
-              checked={draft.hideUnusedSensors}
-              onChange={(v) => set("hideUnusedSensors", v)}
-            />
-            <FieldRow
-              label="Sensor log interval"
-              description="One CSV row per interval, saved to Documents\Nexum\Logs. Start a log from the Sensors view or the tray menu."
-            >
-              <Segmented
-                ariaLabel="Sensor log interval"
-                size="sm"
-                value={draft.sensorLogIntervalMs}
-                options={LOG_INTERVAL_OPTIONS}
-                onChange={(v) => set("sensorLogIntervalMs", v)}
-              />
-            </FieldRow>
-          </Section>
-
-          <Section title="Alerts and notifications">
-            <Toggle
-              label="Windows notifications"
-              description="Notify when an alert starts or becomes critical while Nexum is in the background. At most one per alert every 30 minutes. Off by default."
-              checked={alerts.desktopNotifications}
-              onChange={(v) => setAlert("desktopNotifications", v)}
-            />
-            <NumberField
-              label="CPU temperature limit"
-              description={cpuLimitText(alertSnapshot.cpuLimit, alerts.cpuTempC)}
-              value={alerts.cpuTempC}
-              onChange={(v) => setAlert("cpuTempC", v)}
-              min={ALERT_BOUNDS.cpuTempC.min}
-              max={ALERT_BOUNDS.cpuTempC.max}
-              unit="°C"
-              autoPlaceholder={alertSnapshot.cpuLimit.source === "user" ? "Auto" : `Auto (${alertSnapshot.cpuLimit.limitC})`}
-            />
-            <NumberField
-              label="GPU hot spot, critical"
-              description={`Attention from ${hsCrit - 10} °C. Edge sensor only: attention 85 °C, critical 95 °C.`}
-              value={alerts.gpuHotspotC}
-              onChange={(v) => setAlert("gpuHotspotC", v)}
-              min={ALERT_BOUNDS.gpuHotspotC.min}
-              max={ALERT_BOUNDS.gpuHotspotC.max}
-              unit="°C"
-              autoPlaceholder={`Auto (${GPU_HOTSPOT_CRIT_DEFAULT_C})`}
-            />
-            <NumberField
-              label="GPU memory, critical"
-              description={`Memory junction temperature. Attention from ${mjCrit - 10} °C.`}
-              value={alerts.gpuMemJunctionC}
-              onChange={(v) => setAlert("gpuMemJunctionC", v)}
-              min={ALERT_BOUNDS.gpuMemJunctionC.min}
-              max={ALERT_BOUNDS.gpuMemJunctionC.max}
-              unit="°C"
-              autoPlaceholder={`Auto (${GPU_MEM_JUNCTION_CRIT_DEFAULT_C})`}
-            />
-            <NumberField
-              label="Low free space"
-              description={`Attention below this share of a fixed drive; critical below ${spaceCrit}%.`}
-              value={alerts.freeSpacePct}
-              onChange={(v) => setAlert("freeSpacePct", v ?? DEFAULT_ALERT_SETTINGS.freeSpacePct)}
-              min={ALERT_BOUNDS.freeSpacePct.min}
-              max={ALERT_BOUNDS.freeSpacePct.max}
-              unit="%"
-            />
-            <NumberField
-              label="Sustained for"
-              description="A temperature must stay at or above its threshold this long before an alert starts."
-              value={alerts.sustainSec}
-              onChange={(v) => setAlert("sustainSec", v ?? DEFAULT_ALERT_SETTINGS.sustainSec)}
-              min={ALERT_BOUNDS.sustainSec.min}
-              max={ALERT_BOUNDS.sustainSec.max}
-              unit="s"
-            />
-            <p className="text-callout text-ink-3">
-              Drive wear alerts follow the drive's own health report and have no threshold to set. Temperatures here are in °C.
-            </p>
-          </Section>
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-4">
-          <UpdatesSection open={open} onViewUpdate={onViewUpdate} />
-
-          <Section title="Frame capture">
-            <Toggle
-              label="Measure frame rate in games"
-              description={FPS_CONSENT}
-              checked={draft.fpsCaptureEnabled}
-              onChange={(v) => set("fpsCaptureEnabled", v)}
-            />
-            <div className="space-y-1.5 text-callout text-ink-3">
-              <p>{FPS_JAVELIN}</p>
-              <p>{FPS_UNTESTED}</p>
+    <>
+      <Modal
+        open={open}
+        onClose={onClose}
+        title="Settings"
+        subtitle="Startup, readings, alerts, updates, frame capture and cache cleanup"
+        size="xl"
+        footer={
+          <>
+            <div className="min-w-0 flex-1 truncate text-callout">
+              {saveError ? (
+                <span className="inline-flex items-center gap-1.5 text-crit" role="alert">
+                  <StatusIcon tone="crit" size={14} />
+                  {saveError}
+                </span>
+              ) : dirty ? (
+                <span className="text-ink">Unsaved changes</span>
+              ) : (
+                <span className="text-ink-3">All changes saved</span>
+              )}
             </div>
-          </Section>
-
-          <Section title="Cache cleanup">
-            <Toggle
-              label="List browser and Discord caches"
-              description="Chrome, Edge, Firefox and Discord caches. Logins, cookies and history are kept. F9 never cleans them without asking."
-              checked={draft.includeBrowserCaches}
-              onChange={(v) => set("includeBrowserCaches", v)}
-            />
-            <Toggle
-              label="Confirm before cleaning"
-              description="When off, F9 cleans temporary files, the Windows Update cache and error reports right away."
-              checked={draft.confirmBeforePurge}
-              onChange={(v) => set("confirmBeforePurge", v)}
-            />
-            <StackedRow
-              label="Recycle Bin items to clean"
-              description="Like Windows Storage Sense: keep recently deleted items. The Recycle Bin is never cleaned unless you select it."
-            >
-              <Segmented
-                ariaLabel="Recycle Bin age"
-                size="sm"
-                value={draft.recycleMinAgeDays ?? RECYCLE_ALL}
-                options={RECYCLE_OPTIONS}
-                onChange={(v) => set("recycleMinAgeDays", v === RECYCLE_ALL ? null : v)}
-                className="w-full [&>button]:flex-1 [&>button]:justify-center"
+            <Button className="min-w-24" onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+            {/* The dialog's default button: the one primary on screen while Settings is open. */}
+            <Button variant="primary" className="min-w-24" onClick={() => void handleSave()} loading={saving} disabled={!dirty}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-2 items-start gap-x-5 gap-y-4">
+          <div className="flex min-w-0 flex-col gap-4">
+            <Section title="Startup and tray">
+              <Toggle
+                label="Launch Nexum on Windows startup"
+                description="Task Scheduler entry with highest privileges, so no UAC prompt at boot."
+                checked={draft.launchOnStartup}
+                onChange={(v) => set("launchOnStartup", v)}
               />
-            </StackedRow>
-          </Section>
-
-          <Section title="Sensor driver">
-            <div>
-              <KeyValueRow label="Installed" value={driverText} />
-              <KeyValueRow label="Your choice" value={DRIVER_CHOICE_TEXT[settings.sensorDriverChoice] ?? "—"} />
-              <p className="mt-2 text-callout text-ink-2">
-                PawnIO is a signed kernel driver from its own website. It gives Nexum CPU, motherboard and fan sensors. Nexum
-                never installs or removes it.
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button
+              <Toggle
+                label="Start minimized"
+                description="Open straight to the system tray."
+                checked={draft.startMinimized}
+                onChange={(v) => set("startMinimized", v)}
+              />
+              <StackedRow label={CLOSE_ACTION_TEXT.label} description={CLOSE_ACTION_TEXT.help[draft.closeAction]}>
+                <Segmented<CloseAction>
+                  ariaLabel={CLOSE_ACTION_TEXT.label}
                   size="sm"
-                  icon={ExternalLink}
-                  onClick={() => void api.openExternal(PAWNIO_URL).catch((err) => toast(errorMessage(err), "warn"))}
-                >
-                  Get PawnIO
+                  value={draft.closeAction}
+                  options={CLOSE_ACTION_TEXT.options}
+                  onChange={(v) => set("closeAction", v)}
+                  className="w-full [&>button]:flex-1 [&>button]:justify-center"
+                />
+              </StackedRow>
+              <FieldRow label={QUIT_TEXT.label} description={QUIT_TEXT.description}>
+                <Button size="sm" icon={Power} onClick={() => void handleQuit()} loading={quitting}>
+                  {QUIT_TEXT.label}
                 </Button>
-                {settings.sensorDriverChoice !== "undecided" && (
+              </FieldRow>
+            </Section>
+
+            <Section title="Readings">
+              <StackedRow label="Poll interval" description="How often Nexum reads the sensors.">
+                <Segmented
+                  ariaLabel="Poll interval"
+                  size="sm"
+                  value={draft.pollIntervalMs}
+                  options={POLL_OPTIONS}
+                  onChange={(v) => set("pollIntervalMs", v)}
+                  className="w-full [&>button]:flex-1 [&>button]:justify-center"
+                />
+              </StackedRow>
+              <FieldRow label="Temperature unit">
+                <Segmented
+                  ariaLabel="Temperature unit"
+                  size="sm"
+                  value={draft.tempUnit}
+                  options={UNIT_OPTIONS}
+                  onChange={(v) => set("tempUnit", v)}
+                />
+              </FieldRow>
+              <Toggle
+                label="Hide unused sensors"
+                description="Sensors view: hide sensors with no reading, and fans or voltages that never reported a value."
+                checked={draft.hideUnusedSensors}
+                onChange={(v) => set("hideUnusedSensors", v)}
+              />
+              <FieldRow
+                label="Sensor log interval"
+                description="One CSV row per interval, saved to Documents\Nexum\Logs. Start a log from the Sensors view or the tray menu."
+              >
+                <Segmented
+                  ariaLabel="Sensor log interval"
+                  size="sm"
+                  value={draft.sensorLogIntervalMs}
+                  options={LOG_INTERVAL_OPTIONS}
+                  onChange={(v) => set("sensorLogIntervalMs", v)}
+                />
+              </FieldRow>
+            </Section>
+
+            <Section title="Alerts and notifications">
+              <Toggle
+                label="Windows notifications"
+                description="Notify when an alert starts or becomes critical while Nexum is in the background. At most one per alert every 30 minutes. Off by default."
+                checked={alerts.desktopNotifications}
+                onChange={(v) => setAlert("desktopNotifications", v)}
+              />
+              <NumberField
+                label="CPU temperature limit"
+                description={cpuLimitText(alertSnapshot.cpuLimit, alerts.cpuTempC)}
+                value={alerts.cpuTempC}
+                onChange={(v) => setAlert("cpuTempC", v)}
+                min={ALERT_BOUNDS.cpuTempC.min}
+                max={ALERT_BOUNDS.cpuTempC.max}
+                unit="°C"
+                autoPlaceholder={alertSnapshot.cpuLimit.source === "user" ? "Auto" : `Auto (${alertSnapshot.cpuLimit.limitC})`}
+              />
+              <NumberField
+                label="GPU hot spot, critical"
+                description={`Attention from ${hsCrit - 10} °C. Edge sensor only: attention 85 °C, critical 95 °C.`}
+                value={alerts.gpuHotspotC}
+                onChange={(v) => setAlert("gpuHotspotC", v)}
+                min={ALERT_BOUNDS.gpuHotspotC.min}
+                max={ALERT_BOUNDS.gpuHotspotC.max}
+                unit="°C"
+                autoPlaceholder={`Auto (${GPU_HOTSPOT_CRIT_DEFAULT_C})`}
+              />
+              <NumberField
+                label="GPU memory, critical"
+                description={`Memory junction temperature. Attention from ${mjCrit - 10} °C.`}
+                value={alerts.gpuMemJunctionC}
+                onChange={(v) => setAlert("gpuMemJunctionC", v)}
+                min={ALERT_BOUNDS.gpuMemJunctionC.min}
+                max={ALERT_BOUNDS.gpuMemJunctionC.max}
+                unit="°C"
+                autoPlaceholder={`Auto (${GPU_MEM_JUNCTION_CRIT_DEFAULT_C})`}
+              />
+              <NumberField
+                label="Low free space"
+                description={`Attention below this share of a fixed drive; critical below ${spaceCrit}%.`}
+                value={alerts.freeSpacePct}
+                onChange={(v) => setAlert("freeSpacePct", v ?? DEFAULT_ALERT_SETTINGS.freeSpacePct)}
+                min={ALERT_BOUNDS.freeSpacePct.min}
+                max={ALERT_BOUNDS.freeSpacePct.max}
+                unit="%"
+              />
+              <NumberField
+                label="Sustained for"
+                description="A temperature must stay at or above its threshold this long before an alert starts."
+                value={alerts.sustainSec}
+                onChange={(v) => setAlert("sustainSec", v ?? DEFAULT_ALERT_SETTINGS.sustainSec)}
+                min={ALERT_BOUNDS.sustainSec.min}
+                max={ALERT_BOUNDS.sustainSec.max}
+                unit="s"
+              />
+              <p className="text-callout text-ink-3">
+                Drive wear alerts follow the drive's own health report and have no threshold to set. Temperatures here are in °C.
+              </p>
+            </Section>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-4">
+            <UpdatesSection open={open} onViewUpdate={onViewUpdate} />
+
+            <Section title="Frame capture">
+              <Toggle
+                label="Measure frame rate in games"
+                description={FPS_CONSENT}
+                checked={draft.fpsCaptureEnabled}
+                onChange={(v) => set("fpsCaptureEnabled", v)}
+              />
+              <div className="space-y-1.5 text-callout text-ink-3">
+                <p>{FPS_JAVELIN}</p>
+                <p>{FPS_UNTESTED}</p>
+              </div>
+            </Section>
+
+            <Section title="Cache cleanup">
+              <Toggle
+                label="List browser and Discord caches"
+                description="Chrome, Edge, Firefox and Discord caches. Logins, cookies and history are kept. F9 never cleans them without asking."
+                checked={draft.includeBrowserCaches}
+                onChange={(v) => set("includeBrowserCaches", v)}
+              />
+              <Toggle
+                label="Confirm before cleaning"
+                description="When off, F9 cleans temporary files, the Windows Update cache and error reports right away."
+                checked={draft.confirmBeforePurge}
+                onChange={(v) => set("confirmBeforePurge", v)}
+              />
+              <StackedRow
+                label="Recycle Bin items to clean"
+                description="Like Windows Storage Sense: keep recently deleted items. The Recycle Bin is never cleaned unless you select it."
+              >
+                <Segmented
+                  ariaLabel="Recycle Bin age"
+                  size="sm"
+                  value={draft.recycleMinAgeDays ?? RECYCLE_ALL}
+                  options={RECYCLE_OPTIONS}
+                  onChange={(v) => set("recycleMinAgeDays", v === RECYCLE_ALL ? null : v)}
+                  className="w-full [&>button]:flex-1 [&>button]:justify-center"
+                />
+              </StackedRow>
+            </Section>
+
+            <Section title="Sensor driver">
+              <div>
+                <KeyValueRow label="Installed" value={driverText} />
+                <KeyValueRow label="Your choice" value={DRIVER_CHOICE_TEXT[settings.sensorDriverChoice] ?? "—"} />
+                <p className="mt-2 text-callout text-ink-2">
+                  PawnIO is a signed kernel driver from its own website. It gives Nexum CPU, motherboard and fan sensors. Nexum
+                  never installs or removes it.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
                   <Button
                     size="sm"
-                    title="Show the sensor driver choice again the next time it applies"
-                    onClick={() => void update({ sensorDriverChoice: "undecided" }).catch(() => undefined)}
+                    icon={ExternalLink}
+                    onClick={() => void api.openExternal(PAWNIO_URL).catch((err) => toast(errorMessage(err), "warn"))}
                   >
-                    Ask me again
+                    Get PawnIO
                   </Button>
+                  {settings.sensorDriverChoice !== "undecided" && (
+                    <Button
+                      size="sm"
+                      title="Show the sensor driver choice again the next time it applies"
+                      onClick={() => void update({ sensorDriverChoice: "undecided" }).catch(() => undefined)}
+                    >
+                      Ask me again
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </Section>
+
+            <Section title="Sensors">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="text-body text-ink">Sensor reading</span>
+                  <StatusPill tone={readingTone}>{readingLabel}</StatusPill>
+                </div>
+                <Button size="sm" icon={RotateCcw} onClick={() => void handleRestart()} loading={restarting}>
+                  Restart sensor reading
+                </Button>
+              </div>
+              <div>
+                <KeyValueRow label="Privileges" value={agent == null ? "—" : agent.isAdmin ? "Administrator" : "Standard user"} />
+                <KeyValueRow label="Last reading" value={lastPacketTs ? fmtRelative(lastPacketTs, now) : "—"} />
+                {agent && !agent.isAdmin && (
+                  <div className="mt-2">
+                    <Button size="sm" icon={ShieldCheck} onClick={() => void handleElevate()}>
+                      Restart as administrator
+                    </Button>
+                  </div>
+                )}
+                {restartMsg && (
+                  <p className={cn("mt-2 flex items-start gap-1.5 text-callout", restartMsg.ok ? "text-ink-2" : "text-crit")} role="status">
+                    {!restartMsg.ok && <StatusIcon tone="crit" size={14} className="mt-[1.5px]" />}
+                    <span>{restartMsg.text}</span>
+                  </p>
                 )}
               </div>
-            </div>
-          </Section>
-
-          <Section title="Sensors">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="text-body text-ink">Sensor reading</span>
-                <StatusPill tone={readingTone}>{readingLabel}</StatusPill>
-              </div>
-              <Button size="sm" icon={RotateCcw} onClick={() => void handleRestart()} loading={restarting}>
-                Restart sensor reading
-              </Button>
-            </div>
-            <div>
-              <KeyValueRow label="Privileges" value={agent == null ? "—" : agent.isAdmin ? "Administrator" : "Standard user"} />
-              <KeyValueRow label="Last reading" value={lastPacketTs ? fmtRelative(lastPacketTs, now) : "—"} />
-              {agent && !agent.isAdmin && (
-                <div className="mt-2">
-                  <Button size="sm" icon={ShieldCheck} onClick={() => void handleElevate()}>
-                    Restart as administrator
-                  </Button>
-                </div>
-              )}
-              {restartMsg && (
-                <p className={cn("mt-2 flex items-start gap-1.5 text-callout", restartMsg.ok ? "text-ink-2" : "text-crit")} role="status">
-                  {!restartMsg.ok && <StatusIcon tone="crit" size={14} className="mt-[1.5px]" />}
-                  <span>{restartMsg.text}</span>
-                </p>
-              )}
-            </div>
-          </Section>
+            </Section>
+          </div>
         </div>
-      </div>
-    </Modal>
+      </Modal>
+      <Modal
+        variant="alert"
+        open={quitAsk != null}
+        onClose={() => setQuitAsk(null)}
+        title={QUIT_TEXT.confirmTitle}
+        footer={
+          <>
+            <Button className="min-w-24" data-autofocus data-default onClick={() => setQuitAsk(null)}>
+              {QUIT_TEXT.cancelButton}
+            </Button>
+            {/* No primary button here: Settings below already has one, and only one may show. The safe choice is the default. */}
+            <Button
+              className="min-w-24"
+              onClick={() => {
+                setQuitAsk(null);
+                void quitNow();
+              }}
+            >
+              {QUIT_TEXT.confirmButton}
+            </Button>
+          </>
+        }
+      >
+        <ul className="space-y-1 text-body text-ink-2">
+          {quitAsk?.fans && <li>{QUIT_TEXT.fans}</li>}
+          {quitAsk?.cleanup && <li>{QUIT_TEXT.cleanup}</li>}
+          {quitAsk?.driverBackup && <li>{QUIT_TEXT.driverBackup}</li>}
+          {quitAsk?.update && <li>{QUIT_TEXT.update}</li>}
+        </ul>
+      </Modal>
+    </>
   );
 }
 

@@ -15,6 +15,7 @@ import type {
   PhysicalDisk,
   PresentingProcess,
   PurgeResult,
+  QuitBlockers,
   ReportFormat,
   SensorLogStatus,
   SensorTree,
@@ -200,6 +201,12 @@ export const api = {
 
   /** [NEW] Relaunch elevated (UAC) and exit this instance. Rejects if already admin or UAC is cancelled. */
   restartAsAdmin: () => call<void>("restart_as_admin", undefined, (m) => m.restartAsAdmin()),
+
+  /** [1.2.1] What quitting would interrupt right now (fans under manual control, a cleanup, a driver backup, an update). */
+  getQuitBlockers: () => call<QuitBlockers>("get_quit_blockers", undefined, (m) => m.getQuitBlockers()),
+
+  /** [1.2.1] Quits Nexum through the path of the tray's Quit. Settings asks first when `getQuitBlockers` says so. */
+  quitApp: () => call<void>("quit_app", undefined, (m) => m.quitApp()),
 
   /** [NEW] Opens Windows Reliability Monitor (perfmon /rel). */
   openReliabilityMonitor: () =>
