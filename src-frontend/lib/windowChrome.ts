@@ -137,3 +137,67 @@ export const windowActions = {
     if (isTauri) getCurrentWindow().close().catch(report("close"));
   },
 };
+
+/* ------------------------------------------------------------------ */
+/* A press on a drag area still ends a text edit                       */
+/* ------------------------------------------------------------------ */
+
+const CLICKABLE_TAGS = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY"]);
+const INTERACTIVE_ROLES = new Set(["button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option"]);
+
+/**
+ * True when Tauri's drag script will treat a press with this event path as a press on a drag area.
+ * The same walk as `isDragRegion` in the window plugin's `drag.js` (tauri 2.12): a control without
+ * the attribute blocks, `"false"` blocks, `"deep"` drags, a bare attribute drags only when the
+ * press is on that very element.
+ */
+export function isDragPress(path: readonly EventTarget[]): boolean {
+  for (const el of path) {
+    if (!(el instanceof HTMLElement)) continue;
+    const attr = el.getAttribute("data-tauri-drag-region");
+    const editable = el.hasAttribute("contenteditable") && el.getAttribute("contenteditable") !== "false";
+    const tabbable = el.hasAttribute("tabindex") && el.getAttribute("tabindex") !== "-1";
+    const clickable = CLICKABLE_TAGS.has(el.tagName) || editable || tabbable || INTERACTIVE_ROLES.has(el.getAttribute("role") ?? "");
+    if (clickable && attr === null) return false;
+    if (attr === null) continue;
+    if (attr === "false") return false;
+    if (attr === "deep") return true;
+    if (attr === "" || attr === "true") return el === path[0];
+  }
+  return false;
+}
+
+function isTextEntry(el: Element | null): el is HTMLElement {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (el instanceof HTMLInputElement) return !["button", "checkbox", "radio", "range", "submit", "reset", "file", "color", "image"].includes(el.type);
+  return el.isContentEditable;
+}
+
+let dragPressBlurInstalled = false;
+
+/**
+ * With a native title bar, a press on the title bar never reached the page, and a press on empty
+ * toolbar space took the keyboard focus out of a text field like any press on empty space does.
+ * Tauri's drag script cancels the press on a drag area (`preventDefault`), so the focus would now
+ * stay where it was: a sensor name being edited would not be committed by a press on the toolbar,
+ * and the filter field would keep its caret. This puts the old behaviour back for text fields:
+ * the field loses the focus first, then the drag starts. Fields inside a dialog are left alone
+ * (the dialog keeps its own focus). Called once by `main.tsx`; does nothing outside Tauri, where
+ * the browser's own behaviour applies.
+ */
+export function installDragPressBlur(): void {
+  if (!isTauri || dragPressBlurInstalled) return;
+  dragPressBlurInstalled = true;
+  document.addEventListener(
+    "mousedown",
+    (e) => {
+      if (e.button !== 0 || (e.detail !== 1 && e.detail !== 2)) return;
+      const active = document.activeElement;
+      if (!isTextEntry(active) || active.closest('[aria-modal="true"]')) return;
+      if (isDragPress(e.composedPath())) active.blur();
+    },
+    // Capture: Tauri's listener stops the event before it bubbles any further.
+    true,
+  );
+}

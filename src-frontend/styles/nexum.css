@@ -263,12 +263,21 @@
   .focus-inset:focus-visible { outline-offset: -2px; }
   /* Focus ring on the crimson selected sidebar row: graphite ring with a white line inside it. */
   .focus-inset-on-brand:focus-visible { outline-offset: -2px; box-shadow: inset 0 0 0 3px #ffffff; }
+  /* Close while it is red (pointer over it, or pressed) and has the keyboard focus: the graphite
+     ring alone would be 2.5:1 on the Windows red, so a white line separates the two, as on the
+     crimson sidebar row. [data-quiet] is the state in which the hover look is switched off
+     (CaptionButtons.tsx). */
+  .caption-close:not([data-quiet]):hover:focus-visible, .caption-close:active:focus-visible { box-shadow: inset 0 0 0 3px #ffffff; }
 }
 
 /* Caption buttons in Windows high contrast (forced-colors): the system colours replace ours, so the
-   hover is the system's highlight pair. Outside every layer, so it wins over the hover utilities. */
+   hover is the system's highlight pair. With the keyboard focus on a hovered button the ring is the
+   text colour of the window with a line in the highlight's text colour inside it, so it shows
+   against the toolbar and against the highlight. Outside every layer, so it wins over the hover
+   utilities. [data-quiet]: the hover look is switched off (CaptionButtons.tsx). */
 @media (forced-colors: active) {
-  .caption-btn:hover { forced-color-adjust: none; background-color: Highlight; color: HighlightText; }
+  .caption-btn:not([data-quiet]):hover { forced-color-adjust: none; background-color: Highlight; color: HighlightText; outline-color: CanvasText; }
+  .caption-btn:not([data-quiet]):hover:focus-visible { box-shadow: inset 0 0 0 3px HighlightText; }
 }
 
 @media (prefers-reduced-motion: reduce) {

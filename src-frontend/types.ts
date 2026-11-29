@@ -122,6 +122,16 @@ export const WINDOW_TEXT = {
   close: "Close",
 } as const;
 
+/**
+ * [1.2.1] What the window says when the shell itself cannot be drawn (CONTRACT §4.6.1 "Window chrome",
+ * "When drawing fails"): shown by `RootErrorBoundary` under a strip that still moves the window.
+ */
+export const SHELL_FAULT_TEXT = {
+  title: "Nexum stopped working",
+  body: "The window ran into a problem. Reload to bring it back. Monitoring keeps running in the meantime.",
+  reload: "Reload",
+} as const;
+
 export type KeyAction =
   | { type: "view"; view: ViewId }
   | { type: "rescan" }

@@ -1,5 +1,6 @@
-// App shell (CONTRACT §4.6, §4.6.1): Sidebar | Toolbar + app banners + the active view, and the caption
-// buttons of the window in their own layer (the window has no native title bar).
+// App shell (CONTRACT §4.6, §4.6.1): Sidebar | Toolbar + app banners + the active view. The caption
+// buttons of the window are not part of it: main.tsx mounts them next to the app, so a fault here
+// cannot remove them (the window has no native title bar).
 import {
   Component,
   lazy,
@@ -31,7 +32,6 @@ import { TraySensorSync } from "./hooks/useTraySensorSync";
 import { Sidebar } from "./components/layout/Sidebar";
 import { focusToolbarFilter, Toolbar } from "./components/layout/Toolbar";
 import { AppBanners } from "./components/layout/AppBanners";
-import { CaptionButtons } from "./components/layout/CaptionButtons";
 import { PageChromeProvider } from "./components/layout/PageChrome";
 import { SettingsModal } from "./components/layout/SettingsModal";
 import { UpdateDialog } from "./components/layout/UpdateDialog";
@@ -435,8 +435,6 @@ function Shell() {
       <UpdatePrompt blocked={settingsOpen || clean.open || updateOpen} />
       <ToastHost />
       <TraySensorSync />
-      {/* Last in the document, so Tab reaches the window buttons after everything else. */}
-      <CaptionButtons />
     </div>
   );
 }
