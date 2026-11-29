@@ -176,15 +176,24 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &items)?;
     app.manage(TrayLogItem(log_item.clone()));
 
+    #[cfg(not(feature = "devtest"))]
+    let tooltip = "Nexum".to_string();
+    // The local test build names itself in the tray and has a grey icon (tools/dev).
+    #[cfg(feature = "devtest")]
+    let tooltip = devtest::tray_tooltip("Nexum");
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Nexum")
+        .tooltip(tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             match id {
                 "show" => show_main_window(app),
-                "quit" => quit(app),
+                "quit" => {
+                    #[cfg(feature = "devtest")]
+                    devtest::note("quit asked by the tray menu");
+                    quit(app)
+                }
                 TRAY_SENSOR_LOG => toggle_sensor_log(app),
                 other => {
                     if let Some(target) = tray_navigation(other) {
@@ -206,7 +215,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+        #[cfg(not(feature = "devtest"))]
+        let icon = icon.clone();
+        #[cfg(feature = "devtest")]
+        let icon = devtest::grey_icon(icon);
+        builder = builder.icon(icon);
     }
     builder.build(app)?;
     Ok(())
@@ -237,6 +250,8 @@ pub fn run() {
                 .iter()
                 .skip(1)
                 .any(|a| a.eq_ignore_ascii_case("--minimized"));
+            #[cfg(feature = "devtest")]
+            devtest::note(if minimized { "second launch with --minimized: nothing to do" } else { "second launch: show the window" });
             if !minimized {
                 show_main_window(app);
             }
@@ -303,6 +318,8 @@ pub fn run() {
             // Before the window is shown for the first time (tools/dev: no focus is ever taken).
             #[cfg(feature = "devtest")]
             devtest::keep_focus_away(&handle);
+            #[cfg(feature = "devtest")]
+            devtest::mark(&handle);
 
             if let Err(e) = build_tray(&handle) {
                 eprintln!("[nexum] tray icon unavailable: {e}");
@@ -342,7 +359,10 @@ pub fn run() {
                 let app = window.app_handle();
                 let state = app.state::<AppState>();
                 let to_tray = lock(&state.settings).minimize_to_tray && has_tray(app);
-                if to_tray && !state.quitting.load(Ordering::SeqCst) {
+                let hide = to_tray && !state.quitting.load(Ordering::SeqCst);
+                #[cfg(feature = "devtest")]
+                devtest::note(if hide { "close request: hidden to the tray" } else { "close request: the window closes and Nexum quits" });
+                if hide {
                     api.prevent_close();
                     hide_to_tray(app);
                 }
@@ -352,6 +372,8 @@ pub fn run() {
         .expect("error while building Nexum");
 
     app.run(|app, event| {
+        #[cfg(feature = "devtest")]
+        devtest::note_run_event(&event);
         if let RunEvent::Exit = event {
             // A sensor log never survives a restart of Nexum (flush + close first).
             sensor_log::shutdown(app);

@@ -1521,6 +1521,9 @@ fn update_tooltip(app: &AppHandle) {
         }
     }
     let text = build_tooltip(app);
+    // The local test build names itself in the tray (tools/dev).
+    #[cfg(feature = "devtest")]
+    let text = crate::devtest::tray_tooltip(&text);
     {
         let mut t = lock(&state.alerts.tooltip);
         t.last_built = Some(Instant::now());

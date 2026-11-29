@@ -3,5 +3,25 @@
   "mainBinaryName": "NexumDevTest",
   "build": {
     "features": ["devtest"]
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Nexum test build",
+        "width": 1600,
+        "height": 960,
+        "minWidth": 1280,
+        "minHeight": 800,
+        "center": true,
+        "resizable": true,
+        "decorations": false,
+        "shadow": true,
+        "theme": "Light",
+        "backgroundColor": "#F5F5F7",
+        "visible": false,
+        "focus": false
+      }
+    ]
   }
 }

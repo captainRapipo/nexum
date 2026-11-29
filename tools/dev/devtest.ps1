@@ -10,14 +10,20 @@
     * runs as a standard user (asInvoker manifest), never elevated, never a UAC prompt;
     * has its own identifier, single-instance key and data folders;
     * is driven through the WebView2 DevTools port only. This script sends no keyboard or
-      mouse input, never takes the focus and never touches a process it did not start.
+      mouse input and never touches a process it did not start;
+    * must not take the keyboard focus. In the background and noactivate modes it is started
+      outside this shell's process tree (through WMI), so Windows gives it no right to come to
+      the front, and it refuses to start if it has that right all the same. start / again /
+      capture check the result: if the test window is the foreground window, the build is quit
+      at once and the command fails (exit code 3).
 
   Commands:
     build     sidecar + frontend + NexumDevTest.exe (debug, no installer)
     start     start it without taking the focus, wait until the UI is ready
               (-Minimized: started with --minimized, the window stays hidden in the tray)
     again     start it a second time: the running instance shows its window (the path of the
-              tray's "Show Nexum" and of a second launch), the second process exits at once
+              tray's "Show Nexum" and of a second launch), the second process exits at once.
+              Needs a build started in background or noactivate mode.
     status    processes, window geometry and state, data folders (JSON)
     wait      wait until the UI is ready
     goto      open a view:            devtest.ps1 goto sensors
@@ -421,6 +427,120 @@ function Get-Status {
   }
 }
 
+# Starts the test build and returns its process object.
+#
+# In background and noactivate mode the build is created by the WMI service, not by this shell.
+# Windows lets a new process come to the front when one of its parent processes is the
+# application the person is working in, and a terminal inside that application is such a parent.
+# A process created through WMI has the WMI host as its parent: same user, same session, same
+# rights, no claim to the foreground. (The build checks that itself and exits with code 66 if it
+# may take the foreground.) WMI gives the new process exactly the environment it is handed, so
+# this shell's whole environment is passed on, with $vars on top ($null removes a variable).
+#
+# In normal mode the build is a plain child process: it is meant to take the focus.
+function Start-TestExe([hashtable] $vars, [string[]] $arguments, [string] $show) {
+  $workDir = Split-Path $Exe -Parent
+  if ($show -eq 'normal') {
+    $saved = @{}
+    foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $vars[$k]) }
+    try {
+      # No redirection on purpose: Start-Process then goes through the shell, and the new
+      # process inherits none of this script's handles (a caller that pipes this script's
+      # output would otherwise wait for the test build to exit). The build writes its own
+      # log file (NEXUM_DEVTEST_LOG).
+      $startArgs = @{ FilePath = $Exe; WorkingDirectory = $workDir; PassThru = $true }
+      if ($arguments) { $startArgs.ArgumentList = $arguments }
+      return Start-Process @startArgs
+    } finally {
+      foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    }
+  }
+  $map = [ordered]@{}
+  foreach ($e in [Environment]::GetEnvironmentVariables().GetEnumerator()) { $map[[string]$e.Key] = [string]$e.Value }
+  foreach ($k in $vars.Keys) { if ($null -eq $vars[$k]) { $map.Remove($k) } else { $map[$k] = [string]$vars[$k] } }
+  $envList = [string[]]@($map.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })
+  $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ EnvironmentVariables = $envList }
+  $commandLine = '"' + $Exe + '"' + $(if ($arguments) { ' ' + ($arguments -join ' ') } else { '' })
+  $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $commandLine; CurrentDirectory = $workDir; ProcessStartupInformation = $startup }
+  if ($created.ReturnValue -ne 0) {
+    throw "The test build could not be started through WMI (Win32_Process.Create returned $($created.ReturnValue)). It is not started any other way in '$show' mode: a child of this shell could take the keyboard focus."
+  }
+  try { [Diagnostics.Process]::GetProcessById([int]$created.ProcessId) }
+  catch { [pscustomobject]@{ Id = [int]$created.ProcessId; HasExited = $true; ExitCode = $null; Gone = $true } }
+}
+
+# True when the foreground window (the one that gets the keyboard) belongs to the test build.
+# Read-only: GetForegroundWindow and the id of the process that owns it.
+function Test-HasForeground([int] $procId) {
+  $fg = [NexumDevTest.Win32]::GetForegroundWindow()
+  if ($fg -eq [IntPtr]::Zero) { return $false }
+  [uint32] $owner = 0
+  [void][NexumDevTest.Win32]::GetWindowThreadProcessId($fg, [ref]$owner)
+  $owner -eq [uint32]$procId
+}
+
+# Quits the test build through its normal quit path and checks that nothing is left.
+# Returns the report that `stop` prints.
+function Stop-TestBuild($state, $p) {
+  $children = @(Get-Descendants $p.Id)
+  # The normal quit path (src-tauri/src/devtest.rs watches for this file): the sensor
+  # service gets its shutdown command, the WebView closes.
+  Set-Content -LiteralPath $state.quitFile -Value 'quit' -Encoding ascii
+  $how = 'quit'
+  if (-not $p.WaitForExit(20000)) {
+    Write-Warning "pid $($p.Id) did not quit within 20 s: ending it."
+    Stop-Process -Id $p.Id -Force
+    [void]$p.WaitForExit(10000)
+    $how = 'ended by force'
+  }
+  # Children end on their own once the parent is gone. Anything left is ended by pid, and
+  # only when that pid still is the same process (same name, same start time).
+  $left = @()
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $left = @(foreach ($c in $children) {
+        $cp = Get-Process -Id $c.pid -ErrorAction SilentlyContinue
+        if ($cp -and "$($cp.ProcessName).exe" -eq $c.name -and [math]::Abs(($cp.StartTime.ToUniversalTime() - (ConvertTo-UtcTime $c.startedUtc)).TotalSeconds) -le 2) { $c }
+      })
+    if ($left.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 300
+  } while ((Get-Date) -lt $deadline)
+  foreach ($c in $left) {
+    Write-Warning "child $($c.name) (pid $($c.pid)) was still running: ending it."
+    Stop-Process -Id $c.pid -Force -ErrorAction SilentlyContinue
+  }
+  Remove-Item -LiteralPath $state.quitFile -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $StateFile -Force -ErrorAction SilentlyContinue
+  $stampNow = Get-InstalledSettingsStamp
+  [ordered]@{
+    stopped       = $how
+    pid           = $p.Id
+    children      = @($children | ForEach-Object { "$($_.name) ($($_.pid))" })
+    endedByForce  = @($left | ForEach-Object { "$($_.name) ($($_.pid))" })
+    stillRunning  = @($children + @([pscustomobject]@{ pid = $p.Id; name = $ExeName }) | Where-Object { Get-Process -Id $_.pid -ErrorAction SilentlyContinue } | ForEach-Object { "$($_.name) ($($_.pid))" })
+    testFolders   = @(Get-FolderReport)
+    installedSettings = [ordered]@{ lastWriteUtcAtStart = $state.installedSettingsStamp; lastWriteUtcNow = $stampNow; unchanged = (Test-SameTime $state.installedSettingsStamp $stampNow) }
+  }
+}
+
+# The rule of the rig: a build started in background or noactivate mode never has the keyboard.
+# Watches for $ms milliseconds. If the test build owns the foreground window, it is quit at once
+# (the focus goes back to the window that had it) and the command fails with exit code 3.
+function Assert-NoFocus($state, $p, [string] $during, [int] $ms = 0) {
+  if ($state.show -eq 'normal') { return }
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    if (Test-HasForeground $p.Id) {
+      $report = Stop-TestBuild $state $p
+      [Console]::Error.WriteLine("[devtest] FOCUS TAKEN: the test window became the foreground window $during. The build was quit at once ($($report.stopped)); stillRunning: $(@($report.stillRunning).Count). See $($state.log).")
+      [Console]::Error.WriteLine('[devtest] Do not start it again while somebody is using the PC. This is a fault of the rig (tools/dev/README.md, "Focus").')
+      exit 3
+    }
+    if ($clock.ElapsedMilliseconds -ge $ms) { break }
+    Start-Sleep -Milliseconds 20
+  } while ($true)
+}
+
 function Set-ClientSize([IntPtr] $hwnd, [int] $w, [int] $h) {
   $n = [NexumDevTest.Win32]
   if ($n::IsIconic($hwnd) -or $n::IsZoomed($hwnd)) { throw 'The window is minimized or maximized: restore it before resizing.' }
@@ -501,14 +621,12 @@ switch ($Command) {
     # window is covered by other windows (it is, in background mode). They change no layout.
     $browserArgs = "--remote-debugging-port=$Port"
     if ($Show -ne 'normal') { $browserArgs += ' --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling' }
-    $saved = @{}
     $vars = @{
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $browserArgs
       NEXUM_DEVTEST_QUIT_FILE = $quitFile
       NEXUM_DEVTEST_LOG = $log
       NEXUM_DEVTEST_SHOW = if ($Show -eq 'normal') { $null } else { $Show }
     }
-    foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $vars[$k]) }
     $stamp = Get-InstalledSettingsStamp
     if ($StartupFrames -gt 0) {
       # Warm up GDI+ and the PrintWindow call, so the first real frame is not late.
@@ -518,16 +636,10 @@ switch ($Command) {
       $wg.ReleaseHdc($wh); $wg.Dispose()
       $ws = [IO.MemoryStream]::new(); $warm.Save($ws, [System.Drawing.Imaging.ImageFormat]::Png); $ws.Dispose(); $warm.Dispose()
     }
-    try {
-      # No redirection on purpose: Start-Process then goes through the shell, and the new
-      # process inherits none of this script's handles (a caller that pipes this script's
-      # output would otherwise wait for the test build to exit). The build writes its own
-      # log file (NEXUM_DEVTEST_LOG).
-      $startArgs = @{ FilePath = $Exe; WorkingDirectory = (Split-Path $Exe -Parent); PassThru = $true }
-      if ($Minimized) { $startArgs.ArgumentList = '--minimized' }
-      $proc = Start-Process @startArgs
-    } finally {
-      foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    $proc = Start-TestExe $vars $(if ($Minimized) { @('--minimized') } else { @() }) $Show
+    if ($proc.HasExited -and $proc.PSObject.Properties['Gone']) {
+      $tail = if (Test-Path $log) { (Get-Content $log -Tail 15) -join "`n" } else { '' }
+      throw "The test build exited at once (64 = wrong identifier, 65 = elevated, 66 = it could have taken the keyboard focus).`n$tail"
     }
     $state = [ordered]@{
       pid = $proc.Id; startedUtc = $proc.StartTime.ToUniversalTime().ToString('o'); port = $Port; show = $Show
@@ -543,12 +655,16 @@ switch ($Command) {
       if ($proc.HasExited) {
         $tail = if (Test-Path $log) { (Get-Content $log -Tail 15) -join "`n" } else { '' }
         Remove-Item -LiteralPath $StateFile -Force -ErrorAction SilentlyContinue
-        throw "The test build exited at once (exit code $($proc.ExitCode); 64 = wrong identifier, 65 = elevated).`n$tail"
+        throw "The test build exited at once (exit code $($proc.ExitCode); 64 = wrong identifier, 65 = elevated, 66 = it could have taken the keyboard focus).`n$tail"
       }
+      Assert-NoFocus $state $proc 'while starting'
       $hwnd = Get-MainWindow $proc.Id
       if ($hwnd -ne [IntPtr]::Zero -and ($Minimized -or [NexumDevTest.Win32]::IsWindowVisible($hwnd))) { break }
       Start-Sleep -Milliseconds 5
     }
+    # The moment the window is shown is the moment it could take the focus: watch it closely
+    # (start-up frames must be taken at once, so with -StartupFrames the watch comes after them).
+    Assert-NoFocus $state $proc 'when its window was shown' $(if ($StartupFrames -gt 0) { 0 } else { 1500 })
     if ($Minimized) {
       # Started minimized: the window exists and stays hidden (tray only). Give it two seconds
       # to show up by mistake before saying so.
@@ -575,7 +691,9 @@ switch ($Command) {
       Write-Step "$StartupFrames start-up frames in $dir"
     }
 
+    Assert-NoFocus $state $proc 'after its window was shown' $(if ($StartupFrames -gt 0) { 1500 } else { 0 })
     Invoke-Cdp @('wait', '--timeout', '90000', '--settle', '1000') $Port -Quiet
+    Assert-NoFocus $state $proc 'while its page loaded'
     Write-Step "UI ready after $([int]$clock.ElapsedMilliseconds) ms"
     Get-Status | ConvertTo-Json -Depth 8
   }
@@ -587,30 +705,43 @@ switch ($Command) {
     Assert-NotElevated
     $state = Require-Running
     [void](Assert-TestExe)
-    $saved = @{}
-    # The second process gets none of the rig's variables: it must not replace the log of the
-    # first one, and it never gets as far as a window.
-    foreach ($k in 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'NEXUM_DEVTEST_QUIT_FILE', 'NEXUM_DEVTEST_LOG', 'NEXUM_DEVTEST_SHOW') {
-      $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null)
-    }
+    # The second launch hands the running instance the right to come to the front. Only a
+    # window that cannot take the focus may be shown that way while somebody uses the PC.
+    if ($state.show -eq 'normal') { throw 'again needs a build started with -Show background or noactivate (this one was started with -Show normal).' }
+    $first = Get-TestProcess $state
+    # The second process gets none of the rig's variables but the show mode: it must not replace
+    # the log of the first one, it never gets as far as a window, and it must refuse to run
+    # (exit code 66) if it could hand the running instance the right to come to the front.
+    $vars = @{ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null; NEXUM_DEVTEST_QUIT_FILE = $null; NEXUM_DEVTEST_LOG = $null; NEXUM_DEVTEST_SHOW = $state.show }
+    # The running instance writes a line to its log for every launch that is handed to it. A
+    # process started through WMI gives no exit code back when it is gone before it can be
+    # opened, so that line is the proof of the hand-over.
+    $handOvers = { if (Test-Path -LiteralPath $state.log) { @(Select-String -LiteralPath $state.log -Pattern '\] \S+ second launch' -ErrorAction SilentlyContinue).Count } else { 0 } }
+    $before = & $handOvers
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    try {
-      $startArgs = @{ FilePath = $Exe; WorkingDirectory = (Split-Path $Exe -Parent); PassThru = $true }
-      if ($Minimized) { $startArgs.ArgumentList = '--minimized' }
-      $second = Start-Process @startArgs
-    } finally {
-      foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    $second = Start-TestExe $vars $(if ($Minimized) { @('--minimized') } else { @() }) $state.show
+    # Watch the focus from the first moment (the hand-over takes about 100 ms).
+    while (-not $second.HasExited -and $clock.Elapsed.TotalSeconds -lt 20) {
+      Assert-NoFocus $state $first 'during the second launch'
+      Start-Sleep -Milliseconds 10
     }
-    $exited = $second.WaitForExit(20000)
+    $exited = $second.HasExited
     if (-not $exited) {
       # It did not hand over: it is a second Nexum of ours. End it (by the id we just got).
       Stop-Process -Id $second.Id -Force
       [void]$second.WaitForExit(10000)
     }
     $ms = [int]$clock.ElapsedMilliseconds
-    Start-Sleep -Milliseconds 600
+    Assert-NoFocus $state $first 'after the second launch' 1500
+    $handedOver = (& $handOvers) -gt $before
+    if (-not $handedOver) {
+      [Console]::Error.WriteLine("[devtest] The second launch was not handed to the running instance (exit code $($second.ExitCode); 66 = it refused to run because Windows would have let it pass on the keyboard focus). Nothing was shown.")
+      exit 4
+    }
     [ordered]@{
-      second = [ordered]@{ pid = $second.Id; exitedByItself = $exited; exitCode = if ($exited) { $second.ExitCode } else { $null }; ms = $ms; minimizedArgument = [bool]$Minimized }
+      # exitCode: 0 = handed over, 66 = refused (it could have taken the focus), null = the
+      # process was gone before it could be opened (see handedOver).
+      second = [ordered]@{ pid = $second.Id; exitedByItself = $exited; handedOver = $handedOver; exitCode = if ($exited) { $second.ExitCode } else { $null }; ms = $ms; minimizedArgument = [bool]$Minimized }
       first  = Get-Status
     } | ConvertTo-Json -Depth 9
   }
@@ -683,6 +814,7 @@ switch ($Command) {
           Set-ClientSize $hwnd ([int]$Matches[1]) ([int]$Matches[2])
           Start-Sleep -Milliseconds 600
         }
+        Assert-NoFocus $state (Get-TestProcess $state) 'during capture'
         $info = Get-WindowInfo $hwnd
         $info | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dir "window-$size.json") -Encoding utf8
         Invoke-Cdp @('info') $state.port | Set-Content -LiteralPath (Join-Path $dir "page-$size.json") -Encoding utf8
@@ -715,45 +847,7 @@ switch ($Command) {
       Write-Step 'not running'
       return
     }
-    $children = @(Get-Descendants $p.Id)
-    # The normal quit path (src-tauri/src/devtest.rs watches for this file): the sensor
-    # service gets its shutdown command, the WebView closes.
-    Set-Content -LiteralPath $state.quitFile -Value 'quit' -Encoding ascii
-    $how = 'quit'
-    if (-not $p.WaitForExit(20000)) {
-      Write-Warning "pid $($p.Id) did not quit within 20 s: ending it."
-      Stop-Process -Id $p.Id -Force
-      [void]$p.WaitForExit(10000)
-      $how = 'ended by force'
-    }
-    # Children end on their own once the parent is gone. Anything left is ended by pid, and
-    # only when that pid still is the same process (same name, same start time).
-    $left = @()
-    $deadline = (Get-Date).AddSeconds(15)
-    do {
-      $left = @(foreach ($c in $children) {
-          $cp = Get-Process -Id $c.pid -ErrorAction SilentlyContinue
-          if ($cp -and "$($cp.ProcessName).exe" -eq $c.name -and [math]::Abs(($cp.StartTime.ToUniversalTime() - (ConvertTo-UtcTime $c.startedUtc)).TotalSeconds) -le 2) { $c }
-        })
-      if ($left.Count -eq 0) { break }
-      Start-Sleep -Milliseconds 300
-    } while ((Get-Date) -lt $deadline)
-    foreach ($c in $left) {
-      Write-Warning "child $($c.name) (pid $($c.pid)) was still running: ending it."
-      Stop-Process -Id $c.pid -Force -ErrorAction SilentlyContinue
-    }
-    Remove-Item -LiteralPath $state.quitFile -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $StateFile -Force -ErrorAction SilentlyContinue
-    $stampNow = Get-InstalledSettingsStamp
-    [ordered]@{
-      stopped       = $how
-      pid           = $p.Id
-      children      = @($children | ForEach-Object { "$($_.name) ($($_.pid))" })
-      endedByForce  = @($left | ForEach-Object { "$($_.name) ($($_.pid))" })
-      stillRunning  = @($children + @([pscustomobject]@{ pid = $p.Id; name = $ExeName }) | Where-Object { Get-Process -Id $_.pid -ErrorAction SilentlyContinue } | ForEach-Object { "$($_.name) ($($_.pid))" })
-      testFolders   = @(Get-FolderReport)
-      installedSettings = [ordered]@{ lastWriteUtcAtStart = $state.installedSettingsStamp; lastWriteUtcNow = $stampNow; unchanged = (Test-SameTime $state.installedSettingsStamp $stampNow) }
-    } | ConvertTo-Json -Depth 6
+    Stop-TestBuild $state $p | ConvertTo-Json -Depth 6
   }
 
   'clean' {

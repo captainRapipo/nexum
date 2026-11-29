@@ -25,15 +25,21 @@ A debug build with the cargo feature `devtest` and the config override
 | Sensor logs, reports, driver exports | `Documents\Nexum` | `Documents\NexumDevTest` |
 | Logon task name | `Nexum` | `NexumDevTest` |
 | Started elevated | yes | refuses (exit code 65) |
+| Started with the right to take the foreground | comes to the front | refuses in `background` and `noactivate` mode (exit code 66) |
 | "Restart as administrator" | UAC prompt | refused with a message, no prompt |
 | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` | removed at start | kept (DevTools port) |
+| Window title (taskbar, Alt+Tab) | `Nexum` | `Nexum test build` |
+| Window and tray icon | crimson | grey |
+| Tray tooltip | `Nexum` and the pinned readings | the same behind `TEST BUILD ·` |
+| Window created with | the keyboard focus | `focus: false` (the only other difference in the window config; a unit test and CI compare the rest with `tauri.conf.json`) |
 
-Three environment variables, read only by the devtest build:
+Four environment variables, read only by the devtest build (the fourth, `NEXUM_DEVTEST_TRACE`,
+is described under "Focus" below):
 
 - `NEXUM_DEVTEST_SHOW=background` shows the window behind every other window and keeps it
   there; `noactivate` shows it without the keyboard focus, as high as Windows lets a program
   in the background go (under the active window). In both modes nothing Nexum does to its own
-  window can take the focus (see "The focus guard" below). Unset: shown and focused like the
+  window can take the focus (see "Focus" below). Unset: shown and focused like the
   released app.
 - `NEXUM_DEVTEST_QUIT_FILE=<absolute path>`: Nexum quits through its normal quit path (the
   tray's Quit) once that file exists.
@@ -58,8 +64,13 @@ Nexum also shows in the test build.
 ## Rules for whoever uses it
 
 - Start it from a **normal** shell. Never elevated.
-- Drive it through the scripts here. They send no keyboard or mouse input to Windows, never
-  take the focus and only ever stop the process they started (by process id and start time).
+- Drive it through the scripts here. They send no keyboard or mouse input to Windows and only
+  ever stop the process they started (by process id and start time). They must not take the
+  focus either; `start`, `again` and `capture` check that and quit the build at once when it
+  happens all the same (exit code 3, see "Focus" below).
+- Never look a Nexum up by window title or by a name pattern, and never close "the Nexum
+  window" by title: an installed Nexum may be running. The test build is `NexumDevTest.exe`,
+  its window is titled `Nexum test build`, and `status` gives its process id.
 - A live capture shows the real computer name in the sidebar. Keep live captures out of the
   repository. `docs/screenshots` is made from the mock (`?rig=owner&caption=1`) with a headless
   browser.
@@ -127,9 +138,9 @@ gitignored. The executable is `target/debug/NexumDevTest.exe` under `CARGO_TARGE
 - `media forced-colors active`: emulates a CSS media feature. It lasts for that one DevTools
   session only; to look at the result, set it and take the picture in one script.
 
-What still needs a person: dragging, resizing by an edge, Snap, Alt+F4, Alt+Space and the
-active look of the caption buttons. A key event sent through DevTools reaches the page but not
-Windows, and the window is never the active one.
+What still needs a person: dragging, resizing by an edge, Snap, Alt+F4 and Alt+Space. A key
+event sent through DevTools reaches the page but not Windows, and the window is never the
+foreground window.
 
 ## How it works, and what that means for what you see
 
@@ -151,16 +162,64 @@ Windows, and the window is never the active one.
   It works while the window is covered and never needs the focus. Limits: the 1 px window
   border comes out black, rounded corners and the shadow are not in it, and the call waits
   for a fresh frame, so it cannot show what is on screen *during* a resize.
-- **The focus guard.** In `background` and `noactivate` mode the test build answers every
-  position change of its own window (`WM_WINDOWPOSCHANGING`) by adding "do not activate", and
-  in `background` mode "stay behind every other window". Showing, maximising, restoring and a
-  second launch therefore run the released code (Tauri, then `ShowWindow`) and only lose the
-  activation at the last step. The window is shown through Tauri (`window.show()`), never
-  behind its back: a window the window library believes hidden is hidden again by the next
-  maximise.
-- The window is never the foreground window, so the caption buttons are always in their
-  **inactive** (grey) look, and `document.hasFocus()` still answers `true` (WebView2 is told it
-  has the focus). The active look cannot be captured without taking the focus.
+- **Focus.** The rig must not take the keyboard from the person at the PC. An earlier version
+  did: the test window became the foreground window while it lay behind all others, so
+  keystrokes went to a window nobody could see. How that happens, and what is done about it:
+  - Windows lets a new process come to the front when one of its **parent processes** is the
+    application the person is working in. A terminal inside the editor in use is such a parent,
+    and so is everything started from it. A second launch passes the same right on to the
+    running instance (`AllowSetForegroundWindow`).
+  - A process with that right comes to the front with the first window it activates, and
+    showing, restoring or maximising a window activates it. Nothing a window can do stops
+    that: `WS_EX_NOACTIVATE` does not (measured), and neither does adding `SWP_NOACTIVATE` in
+    `WM_WINDOWPOSCHANGING` (measured: Windows has chosen the window to activate before it
+    sends that message). Without the right, the same activation stays inside the process: the
+    window is the active one of its own thread, and the foreground window stays where it was.
+  - So the test build must not have the right. In `background` and `noactivate` mode:
+    1. `start` and `again` create the process **through WMI** (`Win32_Process.Create`), not as
+       a child of the shell. Its parent is the WMI host: same user, same session, not
+       elevated, and no application the person works in anywhere above it.
+    2. The build **asks Windows at start** whether it could set the foreground window, and
+       exits with **code 66** if the answer is yes, before it creates a window. A second
+       launch asks the same before it hands over to the running instance.
+    3. The test config creates the window with `focus: false`. In the released app the
+       WebView moves the focus into itself as soon as it exists, before the window is shown.
+    4. The test build never calls `set_focus` (the released app does after showing; when
+       Windows refuses, the window library presses the Alt key to get its way).
+    5. Every position change of the window (`WM_WINDOWPOSCHANGING`) is answered with "do not
+       activate" and, in `background` mode, "stay behind every other window", so showing,
+       maximising, restoring and a second launch leave the window where it is in the z-order.
+       They run the released code (Tauri, then `ShowWindow`); the window is shown through
+       Tauri (`window.show()`), never behind its back: a window the window library believes
+       hidden is hidden again by the next maximise.
+    6. `start`, `again` and `capture` **check**: if the foreground window belongs to the test
+       build, they quit it at once through the normal quit path (the focus returns to the
+       window that had it), print `FOCUS TAKEN` and exit with code 3. Treat that as a fault of
+       the rig and do not start it again while somebody is using the PC.
+  - What could be checked on the PC this was written on: the WMI start, the answer "no" at
+    start, the activation that stays inside the process, and `foreground: false` after every
+    step. The case the earlier version failed in (the terminal's application in front) is
+    covered by 1, 2 and 6 by design; it was not reproduced again.
+  - A click by the person at the PC on the test window activates it like any window. `-Show
+    normal` starts a plain child process that shows and focuses like the released app; it is
+    for a PC nobody else is using, and `again` refuses to run against it.
+- Showing makes the window the active one **inside its process**: Tauri reports it as focused,
+  so the caption buttons show their **active** (dark) look from the first show on, and
+  `document.hasFocus()` answers `true`. Before the first show, and after the window was
+  hidden to the tray, they are in the inactive (grey) look. Neither says anything about the
+  foreground window: read `foreground` in `status`.
+- `NEXUM_DEVTEST_TRACE=1` (set before `start`) writes every message of the main window that
+  has to do with showing, activation and the focus to the log, with the answer to "is this the
+  foreground window" at that moment.
+- **Telling it apart from an installed Nexum.** The test window's title is `Nexum test
+  build`, its icon and its tray icon are grey, and the tray tooltip starts with `TEST BUILD`.
+  Never look a Nexum window or process up by the title `Nexum` or by a name pattern: use the
+  process id in `status`.
+- **Who asked it to quit.** `build\devtest\nexum.log` gets a line with the time (UTC) for
+  every way the build can be closed: the rig's quit file, the tray menu's Quit, a close
+  request (and whether it hid the window or quit), a close asked by a window message (Alt+F4,
+  the taskbar, another program), the end of the Windows session, and the exit itself. A
+  second launch and an activation of the window are written down too.
 - **`resize`** is the one call that changes another process's window: `SetWindowPos` with
   `SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE` on the test window. The **minimum size does not
   apply to it**: Windows asks a window for its minimum only while a person drags an edge, and
@@ -170,7 +229,8 @@ Windows, and the window is never the active one.
   `IsWindowVisible`, `GetWindowLongPtr`, `DwmGetWindowAttribute`, `GetDpiForWindow`,
   `GetForegroundWindow`. `window.nonClient.top` is what DWM draws above the client area (1 px
   of border now that there is no native title bar; 31 px with one),
-  `foreground` should always be `false`, `installedSettings.unchanged` compares the time stamp
+  `foreground` must always be `false` (`start`, `again` and `capture` fail by themselves when
+  it is not), `installedSettings.unchanged` compares the time stamp
   of an installed Nexum's settings file with the one taken at start (it is never opened).
 - **`stop`** creates the quit file, waits for the process to exit, then waits for its children
   (sensor service, WebView2). Only if something is still there after the wait is it ended by
