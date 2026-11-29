@@ -19,6 +19,8 @@ The section of a version is also what the app shows under "what changed" when it
 - A compact layout for small windows (1280 x 800).
 - One title bar instead of two: the toolbar is the window's title bar, with Minimize, Maximize and Close at its right
   end. Drag the window by the toolbar or by the top of the sidebar; double-click there to maximize.
+- The installer carries the Nexum logo, says on its first page what Nexum does, and uses plainer words in its
+  messages.
 
 ### Updates from inside the app
 
