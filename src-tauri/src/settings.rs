@@ -41,7 +41,16 @@ const MAX_META_CHARS: usize = 256;
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub launch_on_startup: bool,
-    pub minimize_to_tray: bool,
+    /// What the window's close request (the caption X, Alt+F4, the taskbar's "Close window")
+    /// does: `"minimize"` (default), `"tray"` or `"quit"` (CONTRACT §2.2, [1.2.1]). A value
+    /// that is missing or unknown is taken from the old `minimizeToTray` if the file has it,
+    /// else `"minimize"` (see [`Settings::sanitized`]). Read it through [`Settings::close`].
+    #[serde(default = "close_action_unset", deserialize_with = "de_close_action")]
+    pub close_action: String,
+    /// The pre-1.2.1 `minimizeToTray`, read only to migrate an old file. [`Settings::sanitized`]
+    /// turns it into `close_action` and clears it; it is never written (`skip_serializing`).
+    #[serde(rename = "minimizeToTray", default, deserialize_with = "de_legacy_bool", skip_serializing)]
+    pub legacy_minimize_to_tray: Option<bool>,
     #[serde(deserialize_with = "de_ms")]
     pub poll_interval_ms: u64,
     pub include_browser_caches: bool,
@@ -86,6 +95,57 @@ pub struct Settings {
     /// `"default"` (the channel this build was made for), `"stable"` or `"preview"`.
     #[serde(deserialize_with = "de_update_channel")]
     pub update_channel: String,
+}
+
+pub const CLOSE_MINIMIZE: &str = "minimize";
+pub const CLOSE_TRAY: &str = "tray";
+pub const CLOSE_QUIT: &str = "quit";
+
+/// What the window's close request does (`Settings.closeAction`, CONTRACT §2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAction {
+    /// Minimize the window to the taskbar: it never leaves the taskbar.
+    Minimize,
+    /// Hide the window to the tray (needs a tray icon; without one it minimizes).
+    Tray,
+    /// Quit Nexum.
+    Quit,
+}
+
+impl CloseAction {
+    /// The stored value, or `None` for anything else.
+    pub fn parse(v: &str) -> Option<Self> {
+        match v {
+            CLOSE_MINIMIZE => Some(Self::Minimize),
+            CLOSE_TRAY => Some(Self::Tray),
+            CLOSE_QUIT => Some(Self::Quit),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimize => CLOSE_MINIMIZE,
+            Self::Tray => CLOSE_TRAY,
+            Self::Quit => CLOSE_QUIT,
+        }
+    }
+
+    /// The migration of the old boolean `minimizeToTray`: `true` was the default and the new
+    /// default is to minimize, `false` meant quit.
+    pub fn from_legacy_minimize_to_tray(old: bool) -> Self {
+        if old {
+            Self::Minimize
+        } else {
+            Self::Quit
+        }
+    }
+}
+
+/// The value serde uses for a missing `closeAction`: empty means "not in the file", which
+/// [`Settings::sanitized`] settles (from the old `minimizeToTray`, else the default).
+fn close_action_unset() -> String {
+    String::new()
 }
 
 pub const UPDATE_CHECK_ASK: &str = "ask";
@@ -248,7 +308,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             launch_on_startup: false,
-            minimize_to_tray: true,
+            close_action: CLOSE_MINIMIZE.to_string(),
+            legacy_minimize_to_tray: None,
             poll_interval_ms: 1000,
             include_browser_caches: false,
             confirm_before_purge: true,
@@ -275,8 +336,23 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// What the window's close request does (an unknown stored value counts as minimize).
+    pub fn close(&self) -> CloseAction {
+        CloseAction::parse(&self.close_action).unwrap_or(CloseAction::Minimize)
+    }
+
     /// Clamps/normalizes values coming from disk or the frontend (CONTRACT §2.2).
     pub fn sanitized(mut self) -> Self {
+        // `closeAction`: a valid value wins. Otherwise (missing, unknown, not a string) the old
+        // `minimizeToTray` of a pre-1.2.1 file decides, and without it the default applies. The
+        // old member is dropped here so it can never be written again.
+        let legacy = self.legacy_minimize_to_tray.take();
+        self.close_action = match CloseAction::parse(self.close_action.trim()) {
+            Some(a) => a,
+            None => legacy.map_or(CloseAction::Minimize, CloseAction::from_legacy_minimize_to_tray),
+        }
+        .as_str()
+        .to_string();
         self.poll_interval_ms = clamp_poll(self.poll_interval_ms);
         self.temp_unit = if self.temp_unit.trim().eq_ignore_ascii_case("F") {
             "F".to_string()
@@ -504,6 +580,19 @@ fn de_alerts<'de, D: Deserializer<'de>>(d: D) -> Result<AlertSettings, D::Error>
 /// `recycleMinAgeDays`: `null` stays `null` (every item); malformed → 30.
 fn de_recycle_age<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     Ok(recycle_age_from_value(&serde_json::Value::deserialize(d)?))
+}
+
+/// `closeAction`; anything that is not a string is "not in the file" (settled in `sanitized`).
+fn de_close_action<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => s,
+        _ => close_action_unset(),
+    })
+}
+
+/// The old `minimizeToTray`: a boolean, or `None` for anything else.
+fn de_legacy_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_bool())
 }
 
 /// `updateCheck`; anything that is not a string becomes `"ask"` (checked in `sanitized`).
@@ -1001,7 +1090,8 @@ mod tests {
         let s = Settings::default();
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["launchOnStartup"], false);
-        assert_eq!(v["minimizeToTray"], true);
+        assert_eq!(v["closeAction"], "minimize");
+        assert!(v.get("minimizeToTray").is_none(), "the old boolean is never written");
         assert_eq!(v["pollIntervalMs"], 1000);
         assert_eq!(v["includeBrowserCaches"], false);
         assert_eq!(v["confirmBeforePurge"], true);
@@ -1026,7 +1116,7 @@ mod tests {
         let s: Settings = serde_json::from_str(old).unwrap();
         let s = s.sanitized();
         assert!(s.launch_on_startup);
-        assert!(!s.minimize_to_tray);
+        assert_eq!(s.close(), CloseAction::Quit, "the old minimizeToTray:false means quit");
         assert_eq!(s.poll_interval_ms, 2000);
         assert_eq!(s.temp_unit, "F");
         assert!(s.sensor_labels.is_empty());
@@ -1035,6 +1125,64 @@ mod tests {
         assert_eq!(s.sensor_driver_choice, "undecided");
         let v = serde_json::to_value(&s).unwrap();
         assert!(v.get("flushStandbyOnPurge").is_none(), "removed field is not written back");
+        assert!(v.get("minimizeToTray").is_none(), "the migrated field is not written back");
+        assert_eq!(v["closeAction"], "quit");
+    }
+
+    fn load_json(json: &str) -> Settings {
+        serde_json::from_str::<Settings>(json).unwrap().sanitized()
+    }
+
+    #[test]
+    fn close_action_migrates_from_the_old_boolean() {
+        // Missing everywhere: the default.
+        assert_eq!(load_json("{}").close(), CloseAction::Minimize);
+        assert_eq!(load_json(r#"{"pollIntervalMs":2000}"#).close_action, "minimize");
+        // Old true was the default and becomes "minimize"; old false becomes "quit".
+        assert_eq!(load_json(r#"{"minimizeToTray":true}"#).close_action, "minimize");
+        assert_eq!(load_json(r#"{"minimizeToTray":false}"#).close_action, "quit");
+        // Garbage in either member never resets the file or picks a surprising action.
+        assert_eq!(load_json(r#"{"minimizeToTray":"no"}"#).close_action, "minimize");
+        assert_eq!(load_json(r#"{"minimizeToTray":null}"#).close_action, "minimize");
+        assert_eq!(load_json(r#"{"minimizeToTray":0}"#).close_action, "minimize");
+        assert_eq!(load_json(r#"{"closeAction":"explode"}"#).close_action, "minimize");
+        assert_eq!(load_json(r#"{"closeAction":7}"#).close_action, "minimize");
+        assert_eq!(load_json(r#"{"closeAction":null}"#).close_action, "minimize");
+        assert_eq!(load_json(r#"{"closeAction":["tray"]}"#).close_action, "minimize");
+        // An unusable closeAction falls back to what the old file said.
+        assert_eq!(load_json(r#"{"closeAction":"explode","minimizeToTray":false}"#).close_action, "quit");
+        // A valid closeAction wins over the old boolean, in every combination.
+        assert_eq!(load_json(r#"{"closeAction":"tray","minimizeToTray":false}"#).close_action, "tray");
+        assert_eq!(load_json(r#"{"closeAction":"minimize","minimizeToTray":false}"#).close_action, "minimize");
+        assert_eq!(load_json(r#"{"closeAction":"quit","minimizeToTray":true}"#).close_action, "quit");
+        for a in ["minimize", "tray", "quit"] {
+            let s = load_json(&format!(r#"{{"closeAction":"{a}"}}"#));
+            assert_eq!(s.close().as_str(), a);
+        }
+        // The migration is stable: sanitizing again, or writing and reading back, changes nothing.
+        let once = load_json(r#"{"minimizeToTray":false,"tempUnit":"F"}"#);
+        assert_eq!(once.legacy_minimize_to_tray, None);
+        assert_eq!(once.clone().sanitized(), once);
+        let text = serde_json::to_string(&once).unwrap();
+        assert!(!text.contains("minimizeToTray"));
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().sanitized(), once);
+    }
+
+    #[test]
+    fn migrated_close_action_survives_the_save_and_load_files() {
+        let dir = std::env::temp_dir().join(format!("nexum-close-action-{}", std::process::id()));
+        let path = dir.join("app").join("settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"minimizeToTray":false,"startMinimized":true}"#).unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.close(), CloseAction::Quit);
+        assert!(loaded.start_minimized);
+        write_to(&path, &loaded).unwrap();
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains(r#""closeAction": "quit""#), "{on_disk}");
+        assert!(!on_disk.contains("minimizeToTray"), "{on_disk}");
+        assert_eq!(load_from(&path), loaded);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1260,7 +1408,7 @@ mod tests {
         let s = s.sanitized();
         assert_eq!(s.poll_interval_ms, MIN_POLL_MS);
         assert_eq!(s.temp_unit, "F");
-        assert!(s.minimize_to_tray);
+        assert_eq!(s.close(), CloseAction::Minimize);
         let s: Settings = serde_json::from_str(r#"{"pollIntervalMs": 999999}"#).unwrap();
         assert_eq!(s.sanitized().poll_interval_ms, MAX_POLL_MS);
     }

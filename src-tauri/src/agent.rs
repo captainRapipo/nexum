@@ -1446,7 +1446,7 @@ fn handle_exit(app: &AppHandle, gen: u64, code: Option<i32>) {
 
 /// What an automatic restart would disturb right now (CONTRACT §2.3.2 rule 5). No two of
 /// these locks are held at the same time.
-fn driver_restart_busy(app: &AppHandle) -> BusyFacts {
+pub(crate) fn driver_restart_busy(app: &AppHandle) -> BusyFacts {
     let state = app.state::<AppState>();
     BusyFacts {
         fans_manual: state.agent.fans_manual.load(Ordering::SeqCst),

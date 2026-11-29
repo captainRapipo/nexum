@@ -31,6 +31,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
 
+use settings::CloseAction;
 use state::AppState;
 use util::lock;
 
@@ -131,12 +132,94 @@ fn has_tray(app: &AppHandle) -> bool {
     app.tray_by_id(TRAY_ID).is_some()
 }
 
+/// Minimizes the main window to the taskbar (the default answer to a close request). Showing
+/// it again, from the tray menu, a second launch or a notification click, goes through
+/// [`show_main_window`], which un-minimizes before it shows.
+fn minimize_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.minimize();
+    }
+}
+
+/// What the main window's close request does (CONTRACT §2.2 `closeAction`, [1.2.1]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseOutcome {
+    /// Let the close go through: Nexum is already quitting (the updater, tray Quit, a restart as
+    /// administrator), so nothing may stand in its way.
+    Allow,
+    /// Keep the window, minimized to the taskbar.
+    Minimize,
+    /// Keep the window, hidden in the tray.
+    HideToTray,
+    /// The window is already hidden in the tray: keep it that way.
+    StayHidden,
+    /// Quit Nexum through [`quit`], the path of the tray's Quit.
+    Quit,
+}
+
+/// Pure decision of the `CloseRequested` handler. `"tray"` without a tray icon minimizes: a
+/// hidden window would have no way back.
+fn close_outcome(action: CloseAction, has_tray: bool, in_tray: bool, quitting: bool) -> CloseOutcome {
+    if quitting {
+        return CloseOutcome::Allow;
+    }
+    match action {
+        CloseAction::Quit => CloseOutcome::Quit,
+        _ if in_tray => CloseOutcome::StayHidden,
+        CloseAction::Tray if has_tray => CloseOutcome::HideToTray,
+        CloseAction::Tray | CloseAction::Minimize => CloseOutcome::Minimize,
+    }
+}
+
+/// What Nexum would interrupt by quitting right now (the Settings "Quit Nexum" action asks
+/// before it quits only when one of these is true). The same facts that make an automatic
+/// restart of sensor reading wait (CONTRACT §2.3.2 rule 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuitBlockers {
+    /// Fans are under manual control (or latched at 100%): quitting hands them back to the BIOS.
+    pub fans: bool,
+    /// A cache cleanup is running.
+    pub cleanup: bool,
+    /// A driver backup is running.
+    pub driver_backup: bool,
+    /// An update is being downloaded, staged or installed.
+    pub update: bool,
+}
+
+impl QuitBlockers {
+    fn from_busy(b: &agent::BusyFacts) -> Self {
+        Self {
+            fans: b.fans_manual || b.fan_flag,
+            cleanup: b.cleanup,
+            driver_backup: b.driver_backup,
+            update: b.update,
+        }
+    }
+}
+
+/// `get_quit_blockers`: what quitting would interrupt (Settings › Quit Nexum).
+#[tauri::command]
+fn get_quit_blockers(app: AppHandle) -> QuitBlockers {
+    QuitBlockers::from_busy(&agent::driver_restart_busy(&app))
+}
+
+/// `quit_app`: Quit Nexum from the window (Settings). The same path as the tray's Quit. The UI
+/// asks first when [`get_quit_blockers`] says something is running.
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    #[cfg(feature = "devtest")]
+    devtest::note("quit asked by the Settings action");
+    quit(&app);
+}
+
 pub(crate) fn navigate(app: &AppHandle, target: &str) {
     show_main_window(app);
     let _ = app.emit("navigate", target.to_string());
 }
 
-/// Quits Nexum (tray "Quit", and the updater once the installer runs).
+/// Quits Nexum (tray "Quit", Settings "Quit Nexum", the close button in "Quit" mode, and the
+/// updater once the installer runs).
 pub(crate) fn quit(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.quitting.store(true, Ordering::SeqCst);
@@ -160,7 +243,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit Nexum", true, None::<&str>)?;
 
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = Vec::new();
     items.push(&show);
@@ -288,6 +371,8 @@ pub fn run() {
             failsafe::get_fan_failsafe_state,
             failsafe::dismiss_fan_failsafe,
             elevation::restart_as_admin,
+            get_quit_blockers,
+            quit_app,
             external::open_reliability_monitor,
             cleaner::scan_trash_details,
             frames::get_frame_state,
@@ -356,15 +441,45 @@ pub fn run() {
                 return;
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                // The caption X, Alt+F4 and the taskbar's "Close window" all end here. Only the
+                // window's own close is decided here: the end of the Windows session never
+                // sends one (tao answers WM_QUERYENDSESSION with the default "yes" and exits
+                // on WM_ENDSESSION), and the tray's Quit, the updater and the restart as
+                // administrator set `quitting` first.
                 let app = window.app_handle();
                 let state = app.state::<AppState>();
-                let to_tray = lock(&state.settings).minimize_to_tray && has_tray(app);
-                let hide = to_tray && !state.quitting.load(Ordering::SeqCst);
+                let action = lock(&state.settings).close();
+                let outcome = close_outcome(
+                    action,
+                    has_tray(app),
+                    state.in_tray.load(Ordering::SeqCst),
+                    state.quitting.load(Ordering::SeqCst),
+                );
                 #[cfg(feature = "devtest")]
-                devtest::note(if hide { "close request: hidden to the tray" } else { "close request: the window closes and Nexum quits" });
-                if hide {
-                    api.prevent_close();
-                    hide_to_tray(app);
+                devtest::note(match outcome {
+                    CloseOutcome::Allow => "close request: Nexum is quitting, the window closes",
+                    CloseOutcome::Minimize => "close request: minimized to the taskbar",
+                    CloseOutcome::HideToTray => "close request: hidden to the tray",
+                    CloseOutcome::StayHidden => "close request: the window stays hidden in the tray",
+                    CloseOutcome::Quit => "close request: Nexum quits",
+                });
+                match outcome {
+                    CloseOutcome::Allow => {}
+                    CloseOutcome::Minimize => {
+                        api.prevent_close();
+                        minimize_main_window(app);
+                    }
+                    CloseOutcome::HideToTray => {
+                        api.prevent_close();
+                        hide_to_tray(app);
+                    }
+                    CloseOutcome::StayHidden => api.prevent_close(),
+                    CloseOutcome::Quit => {
+                        // The tray's path (`RunEvent::Exit` stops the sensor log and the sensor
+                        // service in order), not a window that happens to be the last one.
+                        api.prevent_close();
+                        quit(app);
+                    }
                 }
             }
         })
@@ -401,6 +516,57 @@ mod tests {
             vec!["dashboard", "sensors", "system", "storage", "cooling", "drivers", "gaming"]
         );
         assert_eq!(tray_navigation(TRAY_SENSOR_LOG), None, "the log toggle does not navigate");
+    }
+
+    #[test]
+    fn a_close_request_follows_the_close_action() {
+        use CloseAction::{Minimize, Quit, Tray};
+        use CloseOutcome::*;
+        // (action, has_tray, in_tray, quitting) -> outcome
+        let table = [
+            (Minimize, true, false, false, super::CloseOutcome::Minimize),
+            (Minimize, false, false, false, super::CloseOutcome::Minimize),
+            (Tray, true, false, false, HideToTray),
+            (Tray, false, false, false, super::CloseOutcome::Minimize),
+            (Quit, true, false, false, super::CloseOutcome::Quit),
+            (Quit, false, false, false, super::CloseOutcome::Quit),
+            // Hidden in the tray (a close sent by another program): it stays hidden...
+            (Minimize, true, true, false, StayHidden),
+            (Tray, true, true, false, StayHidden),
+            // ...except in "Quit" mode, which always quits.
+            (Quit, true, true, false, super::CloseOutcome::Quit),
+        ];
+        for (action, tray, in_tray, quitting, want) in table {
+            assert_eq!(close_outcome(action, tray, in_tray, quitting), want, "{action:?} tray={tray} in_tray={in_tray}");
+        }
+        // Nothing the close handler does may stand in the way of an exit already under way (the
+        // updater's restart, the tray's Quit, a restart as administrator), in any mode.
+        for action in [Minimize, Tray, Quit] {
+            for tray in [false, true] {
+                for in_tray in [false, true] {
+                    assert_eq!(close_outcome(action, tray, in_tray, true), Allow);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quitting_asks_only_when_something_would_be_interrupted() {
+        use agent::BusyFacts;
+        assert_eq!(QuitBlockers::from_busy(&BusyFacts::default()), QuitBlockers::default());
+        // What only delays a driver restart is not a reason to ask before quitting.
+        assert_eq!(
+            QuitBlockers::from_busy(&BusyFacts { frames: true, ..BusyFacts::default() }),
+            QuitBlockers::default()
+        );
+        let fans = QuitBlockers { fans: true, ..QuitBlockers::default() };
+        assert_eq!(QuitBlockers::from_busy(&BusyFacts { fans_manual: true, ..BusyFacts::default() }), fans);
+        assert_eq!(QuitBlockers::from_busy(&BusyFacts { fan_flag: true, ..BusyFacts::default() }), fans);
+        assert!(QuitBlockers::from_busy(&BusyFacts { cleanup: true, ..BusyFacts::default() }).cleanup);
+        assert!(QuitBlockers::from_busy(&BusyFacts { driver_backup: true, ..BusyFacts::default() }).driver_backup);
+        assert!(QuitBlockers::from_busy(&BusyFacts { update: true, ..BusyFacts::default() }).update);
+        let json = serde_json::to_value(QuitBlockers { driver_backup: true, ..QuitBlockers::default() }).unwrap();
+        assert_eq!(json, serde_json::json!({"fans": false, "cleanup": false, "driverBackup": true, "update": false}));
     }
 
     /// The window has no native title bar (CONTRACT §4.6.1 "Window chrome"): the toolbar's drag
