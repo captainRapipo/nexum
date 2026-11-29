@@ -37,7 +37,8 @@
     "active": true,
     "targets": ["nsis"],
     "publisher": "Nexum",
-    "copyright": "Copyright (c) 2026 Nexum",
+    "copyright": "Copyright © 2026 Nexum",
+    "homepage": "https://github.com/captainRapipo/nexum",
     "category": "Utility",
     "shortDescription": "PC telemetry, drivers and cache cleanup",
     "longDescription": "Nexum is a hardware monitor for Windows 10/11: real-time CPU/GPU/RAM/fan telemetry, storage and S.M.A.R.T. health, a full driver and BIOS inventory with export and backup, opt-in frame-rate capture with Intel PresentMon, sensor logging to CSV, and a conservative cache cleanup with an audit log. No telemetry and no accounts: Nexum goes online only to ask GitHub whether a newer version exists, and to download it when you click Install. That check stays off until you agree.",
@@ -60,6 +61,13 @@
         "installMode": "perMachine",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "installer/sidebar.bmp",
+        "headerImage": "installer/header.bmp",
+        "installerHooks": "installer/hooks.nsh",
+        "languages": ["English"],
+        "customLanguageFiles": {
+          "English": "installer/English.nsh"
+        },
         "displayLanguageSelector": false
       },
       "webviewInstallMode": {
