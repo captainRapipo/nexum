@@ -33,6 +33,7 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { createRequire } from "node:module";
 import { lexRust, inRanges, enclosingCalls } from "./lib/rust-lex.mjs";
+import { BANNED } from "./lib/copy-words.mjs";
 
 const root = process.argv[2] ?? process.cwd();
 const require = createRequire(join(process.cwd(), "package.json"));
@@ -48,26 +49,7 @@ const SRC = join(root, "src-frontend");
 const RUST_SRC = join(root, "src-tauri", "src");
 const ALLOWLIST = join(root, ".github", "copy-allowlist.txt");
 
-// CONTRACT §4.8: case-insensitive, whole word. "purge" is banned as a button/CTA
-// or heading; a static check cannot tell a CTA from prose, so every visible use
-// is reported and genuine prose is allow-listed in review.
-const BANNED = [
-  ["deep purge", /\bdeep[\s-]+purge\b/i],
-  ["purge", /\bpurge\b/i],
-  // Vendor feature names are not claims: AMD "Precision Boost" / "Core Performance
-  // Boost", Intel "Turbo Boost", Microsoft "Delivery Optimization".
-  ["boost", /(?<!\b(precision|performance|turbo)\s)\bboost(s|ed|ing|er)?\b/i],
-  ["optimize", /(?<!\bdelivery\s)\boptimi[sz](e|es|ed|ing|er|ation)\b/i],
-  ["speed up", /\bspeed[\s-]+up\b/i],
-  ["free RAM", /\bfree[\s-]+(up\s+)?(ram|memory)\b/i],
-  ["junk", /\bjunk\b/i],
-  ["trash", /\btrash\b/i],
-  ["outdated", /\boutdated\b/i],
-  // CONTRACT §4.8 [NEW 1.2]: nothing a user can read says "agent" (also "agents",
-  // "agent's"). \b keeps "reagent" out; identifiers such as "userAgent" have no space
-  // and are exempt as code-like literals.
-  ["agent", /\bagents?\b/i],
-];
+// The banned words are shared with check-installer.mjs (the texts of the setup wizard).
 // The Rust pass checks this word only (CONTRACT §7 item 13).
 const RUST_BANNED = BANNED.filter(([label]) => label === "agent");
 // Words that can never be allow-listed.

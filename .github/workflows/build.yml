@@ -91,6 +91,13 @@ jobs:
       - name: Local test build cannot ship (CONTRACT §7 item 19)
         run: node .github/scripts/check-devtest.mjs
 
+      # CONTRACT §7 item 20: the setup wizard is wired to Nexum's artwork and texts, the two
+      # bitmaps have the size and format NSIS shows 1:1, the texts file holds no code and no
+      # banned word, and the NSIS template inside the installed Tauri CLI still fits them
+      # (this is the step that fails when a CLI update changes the template).
+      - name: Installer artwork and texts (CONTRACT §7 item 20)
+        run: node .github/scripts/check-installer.mjs
+
   build:
     name: Build & test (Windows x64)
     runs-on: windows-latest
@@ -386,6 +393,18 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: ./.github/scripts/expand-installers.ps1 -InstallerDir out -Dest build/inspect -Install
+
+      # CONTRACT §7 item 20: the setup program and Nexum.exe that were just built carry
+      # Nexum's icon and file properties (product, description, company, copyright, version),
+      # and, when the installer could be unpacked above, the wizard pictures inside it are
+      # byte for byte the committed ones and not the stock NSIS artwork.
+      - name: Installer icon, file properties and wizard artwork (CONTRACT §7 item 20)
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem out -File -Filter '*-setup.exe')
+          if ($setup.Count -ne 1) { throw "expected exactly one NSIS setup program in out/, found $($setup.Count)" }
+          node .github/scripts/check-installer.mjs --built --setup $setup[0].FullName --app src-tauri/target/release/Nexum.exe --inspect build/inspect
+          if ($LASTEXITCODE -ne 0) { throw "installer check failed" }
 
       - name: Forbidden kernel drivers (MF-3)
         run: node .github/scripts/check-forbidden-drivers.mjs build/agent src-tauri/target/release/bundle out build/inspect

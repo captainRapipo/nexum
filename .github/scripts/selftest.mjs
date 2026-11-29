@@ -17,6 +17,7 @@ import { lexRust, inRanges, enclosingCalls } from "./lib/rust-lex.mjs";
 import { parseSemver, compareSemver } from "./lib/semver.mjs";
 import { decodePublicKey, decodeSignature, verifyMinisign, trustedFields } from "./lib/minisign.mjs";
 import { checkExe, checkSources } from "./check-devtest.mjs";
+import { checkBmp, checkExeProperties, readIco, readPe } from "./check-installer.mjs";
 import {
   parseTag, installerName, changelogNotes, checkNotes, verifyInstaller, buildManifest,
   checkManifestShape, planRelease, gateDecision, updaterConfig, cmdMake, cmdVerify, CheckError,
@@ -499,6 +500,290 @@ for (const [name, body, re] of [
     ok(problems.some((p) => re.test(p)), `message not found in: ${JSON.stringify(problems)}`);
   });
 }
+
+// ------------------------------------------------------------------ check-installer
+
+// A plain bottom-up BMP, all white; `corner` is the top left pixel.
+function bmp(w, h, { bits = 24, corner = [255, 255, 255] } = {}) {
+  const row = (w * (bits / 8) + 3) & ~3;
+  const b = Buffer.alloc(54 + row * h, 255);
+  b.fill(0, 0, 54);
+  b.write("BM", 0, "latin1");
+  b.writeUInt32LE(b.length, 2);
+  b.writeUInt32LE(54, 10);
+  b.writeUInt32LE(40, 14);
+  b.writeInt32LE(w, 18);
+  b.writeInt32LE(h, 22);
+  b.writeUInt16LE(1, 26);
+  b.writeUInt16LE(bits, 28);
+  b.writeUInt32LE(row * h, 34);
+  const top = 54 + (h - 1) * row; // the top row is stored last
+  b[top] = corner[2];
+  b[top + 1] = corner[1];
+  b[top + 2] = corner[0];
+  return b;
+}
+const INSTALLER_HOOKS = [
+  "; texts",
+  '!define MUI_WELCOMEPAGE_TITLE "Welcome to Nexum"',
+  '!define MUI_WELCOMEPAGE_TEXT "Nexum shows what your PC is doing.$\\r$\\n$\\r$\\nClick Next to continue."',
+  '!define MUI_FINISHPAGE_TITLE "Nexum is installed"',
+  '!define MUI_FINISHPAGE_TEXT "Click Finish to close Setup."',
+  'VIAddVersionKey "CompanyName" "Nexum"',
+  "",
+].join("\n");
+const INSTALLER_LANG = [
+  "; texts",
+  'LangString appRunning ${LANG_ENGLISH} "{{product_name}} is running. Close it, then try again."',
+  'LangString createDesktop ${LANG_ENGLISH} "Create desktop shortcut"',
+  "",
+].join("\n");
+// What the check looks for inside the Tauri CLI: its NSIS template and its English texts.
+const CLI_TEMPLATE = [
+  "\u0000Unicode true",
+  "!include MUI2.nsh",
+  "{{#if installer_hooks}}",
+  '!include "{{installer_hooks}}"',
+  "{{/if}}",
+  '!define MUI_WELCOMEFINISHPAGE_BITMAP "${SIDEBARIMAGE}"',
+  '!define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"',
+  "!insertmacro MUI_PAGE_WELCOME",
+  "!define MUI_FINISHPAGE_RUN",
+  "!insertmacro MUI_PAGE_FINISH\u0000",
+  'LangString appRunning ${LANG_ENGLISH} "{{product_name}} is running!"',
+  'LangString createDesktop ${LANG_ENGLISH} "Create desktop shortcut"\u0000',
+].join("\n");
+const CLI_FILE = "node_modules/@tauri-apps/cli-test/cli.test.node";
+const INSTALLER_CONF = {
+  productName: "Nexum",
+  bundle: {
+    publisher: "Nexum",
+    copyright: "Copyright © 2026 Nexum",
+    shortDescription: "PC telemetry",
+    icon: ["icons/icon.ico"],
+    windows: {
+      nsis: {
+        installerIcon: "icons/icon.ico",
+        uninstallerIcon: "icons/icon.ico",
+        sidebarImage: "installer/sidebar.bmp",
+        headerImage: "installer/header.bmp",
+        installerHooks: "installer/hooks.nsh",
+        languages: ["English"],
+        customLanguageFiles: { English: "installer/English.nsh" },
+        displayLanguageSelector: false,
+      },
+    },
+  },
+};
+const installerConf = (patch) => {
+  const conf = JSON.parse(JSON.stringify(INSTALLER_CONF));
+  patch(conf.bundle.windows.nsis, conf);
+  return JSON.stringify(conf);
+};
+const installerTree = (extra = {}) => ({
+  "src-tauri/tauri.conf.json": JSON.stringify(INSTALLER_CONF),
+  "src-tauri/icons/icon.ico": "ico",
+  "src-tauri/installer/sidebar.bmp": bmp(164, 314),
+  "src-tauri/installer/header.bmp": bmp(150, 57),
+  "src-tauri/installer/hooks.nsh": INSTALLER_HOOKS,
+  "src-tauri/installer/English.nsh": INSTALLER_LANG,
+  [CLI_FILE]: CLI_TEMPLATE,
+  ...extra,
+});
+test("check-installer: the wired artwork, texts and a matching CLI template pass", () => {
+  const dir = fixture(installerTree());
+  const r = run("check-installer.mjs", dir);
+  rmSync(dir, { recursive: true, force: true });
+  ok(r.code === 0, `exit ${r.code}: ${r.out}`);
+});
+for (const [name, patch, re] of [
+  ["a sidebar bitmap of another size", { "src-tauri/installer/sidebar.bmp": bmp(328, 628) }, /328 x 628: expected 164 x 314/],
+  ["a bitmap with an alpha channel", { "src-tauri/installer/header.bmp": bmp(150, 57, { bits: 32 }) }, /32 bits per pixel/],
+  ["a bitmap that does not start white", { "src-tauri/installer/header.bmp": bmp(150, 57, { corner: [239, 239, 242] }) }, /top left pixel is not white/],
+  ["a file that is not a bitmap", { "src-tauri/installer/sidebar.bmp": "PNG" }, /not a BMP file/],
+  ["a bitmap that is not wired in the config", { "src-tauri/tauri.conf.json": installerConf((n) => delete n.sidebarImage) }, /nsis\.sidebarImage is undefined/],
+  ["a custom NSIS template", { "src-tauri/tauri.conf.json": installerConf((n) => (n.template = "installer/installer.nsi")) }, /nsis\.template is set/],
+  ["another header for the uninstaller", { "src-tauri/tauri.conf.json": installerConf((n) => (n.uninstallerHeaderImage = "installer/other.bmp")) }, /uninstaller shows the same header/],
+  ["a second language", { "src-tauri/tauri.conf.json": installerConf((n) => (n.languages = ["English", "German"])) }, /nsis\.languages/],
+  ["a publisher that is not the company name", { "src-tauri/tauri.conf.json": installerConf((n, c) => (c.bundle.publisher = "Someone")) }, /they are one name/],
+  ["a hook macro in the texts file", { "src-tauri/installer/hooks.nsh": `${INSTALLER_HOOKS}!macro NSIS_HOOK_POSTINSTALL\n  ExecWait "x.exe"\n!macroend\n` }, /no code/],
+  ["a function in the texts file", { "src-tauri/installer/hooks.nsh": `${INSTALLER_HOOKS}Function .onGUIEnd\nFunctionEnd\n` }, /no code/],
+  ["a variable in a page text", { "src-tauri/installer/hooks.nsh": INSTALLER_HOOKS.replace("Click Finish to close Setup.", "Installed in $INSTDIR.") }, /no code/],
+  ["a setting of the template in the texts file", { "src-tauri/installer/hooks.nsh": `${INSTALLER_HOOKS}!define MUI_FINISHPAGE_RUN_NOTCHECKED\n` }, /no code/],
+  ["a missing page text", { "src-tauri/installer/hooks.nsh": INSTALLER_HOOKS.replace(/^!define MUI_FINISHPAGE_TEXT.*\n/m, "") }, /MUI_FINISHPAGE_TEXT is not defined/],
+  ["a banned word on the Welcome page", { "src-tauri/installer/hooks.nsh": INSTALLER_HOOKS.replace("shows what your PC is doing", "can boost your PC") }, /banned word "boost" in MUI_WELCOMEPAGE_TEXT/],
+  ['the word "agent" in an installer message', { "src-tauri/installer/English.nsh": INSTALLER_LANG.replace("{{product_name}} is running.", "The Nexum agent is running.") }, /banned word "agent" in appRunning/],
+  ["code in the language file", { "src-tauri/installer/English.nsh": `${INSTALLER_LANG}!include "other.nsh"\n` }, /only LangString/],
+  ["a text the bundler has and the language file lacks", { "src-tauri/installer/English.nsh": INSTALLER_LANG.replace(/^LangString createDesktop.*\n/m, "") }, /English\.nsh lacks createDesktop/],
+  ["a text the bundler no longer has", { "src-tauri/installer/English.nsh": `${INSTALLER_LANG}LangString gone \${LANG_ENGLISH} "x"\n` }, /English\.nsh defines gone/],
+  ["a template that sets a page text itself", { [CLI_FILE]: CLI_TEMPLATE.replace("!insertmacro MUI_PAGE_WELCOME", '!define MUI_WELCOMEPAGE_TITLE "x"\n!insertmacro MUI_PAGE_WELCOME') }, /now defines MUI_WELCOMEPAGE_TITLE itself/],
+  ["a template that includes the texts file after the Welcome page", { [CLI_FILE]: CLI_TEMPLATE.replace('!include "{{installer_hooks}}"\n', "").replace("!define MUI_FINISHPAGE_RUN", '!include "{{installer_hooks}}"\n!define MUI_FINISHPAGE_RUN') }, /no longer includes the hooks file between/],
+  ["a template that sets the company name itself", { [CLI_FILE]: CLI_TEMPLATE.replace("!insertmacro MUI_PAGE_WELCOME", 'VIAddVersionKey "CompanyName" "${MANUFACTURER}"\n!insertmacro MUI_PAGE_WELCOME') }, /sets CompanyName itself/],
+  ["a template without the sidebar bitmap", { [CLI_FILE]: CLI_TEMPLATE.replace('!define MUI_WELCOMEFINISHPAGE_BITMAP "${SIDEBARIMAGE}"\n', "") }, /no longer takes sidebarImage/],
+  ["a template that moves the header bitmap to the right", { [CLI_FILE]: CLI_TEMPLATE.replace("!insertmacro MUI_PAGE_WELCOME", "!define MUI_HEADERIMAGE_RIGHT\n!insertmacro MUI_PAGE_WELCOME") }, /header bitmap on the right/],
+  ["a CLI without an NSIS template", { [CLI_FILE]: "\u0000nothing here\u0000" }, /NSIS template was not found/],
+]) {
+  test(`check-installer: fails on ${name}`, () => {
+    const dir = fixture(installerTree(patch));
+    const r = run("check-installer.mjs", dir);
+    rmSync(dir, { recursive: true, force: true });
+    ok(r.code === 1, `exit ${r.code}: ${r.out}`);
+    ok(re.test(r.out), `message not found in: ${r.out}`);
+  });
+}
+test("check-installer: fails when the Tauri CLI is not installed", () => {
+  const tree = installerTree();
+  delete tree[CLI_FILE];
+  const dir = fixture(tree);
+  const r = run("check-installer.mjs", dir);
+  rmSync(dir, { recursive: true, force: true });
+  ok(r.code === 1 && /Tauri CLI is not installed/.test(r.out), `exit ${r.code}: ${r.out}`);
+});
+test("check-installer: a wizard bitmap must have the exact size and format", () => {
+  eq(checkBmp(bmp(164, 314), 164, 314), [], "a good sidebar");
+  ok(checkBmp(bmp(164, 313), 164, 314).length === 1, "one row short");
+  ok(checkBmp(Buffer.concat([bmp(150, 57), Buffer.alloc(4)]), 150, 57).length === 1, "trailing bytes");
+});
+
+// A minimal PE file with one icon group and a version resource, built here, and the .ico
+// that holds the same images.
+function peWithResources({ images, strings }) {
+  const align4 = (n) => (n + 3) & ~3;
+  const wide = (s) => Buffer.from(`${s}\u0000`, "utf16le");
+  const pad = (b) => Buffer.concat([b, Buffer.alloc(align4(b.length) - b.length)]);
+  // A version block: length, value length, type, key, then value and children, 4-byte aligned.
+  const vblock = (key, value, type, children) => {
+    let body = Buffer.concat([pad(Buffer.concat([Buffer.alloc(6), wide(key)])), value]);
+    for (const c of children) body = Buffer.concat([pad(body), c]);
+    body.writeUInt16LE(body.length, 0);
+    body.writeUInt16LE(type === 1 ? value.length / 2 : value.length, 2);
+    body.writeUInt16LE(type, 4);
+    return body;
+  };
+  const strs = Object.entries(strings).filter(([, v]) => v !== undefined).map(([k, v]) => vblock(k, wide(v), 1, []));
+  const versionData = vblock("VS_VERSION_INFO", Buffer.alloc(52), 0, [
+    vblock("StringFileInfo", Buffer.alloc(0), 1, [vblock("040904b0", Buffer.alloc(0), 1, strs)]),
+    vblock("VarFileInfo", Buffer.alloc(0), 1, [vblock("Translation", Buffer.from([0x09, 0x04, 0xb0, 0x04]), 0, [])]),
+  ]);
+  const group = Buffer.alloc(6 + images.length * 14);
+  group.writeUInt16LE(1, 2);
+  group.writeUInt16LE(images.length, 4);
+  images.forEach((img, i) => {
+    const e = 6 + i * 14;
+    group[e] = group[e + 1] = 16 * (i + 1);
+    group.writeUInt32LE(img.length, e + 8);
+    group.writeUInt16LE(i + 1, e + 12);
+  });
+  const types = [
+    [3, images.map((data, i) => ({ id: i + 1, data }))],
+    [14, [{ id: 1, data: group }]],
+    [16, [{ id: 1, data: versionData }]],
+  ];
+  // The resource section: a directory per type, per name and per language, then the data
+  // entries, then the data.
+  const RVA = 0x1000;
+  const dirs = [];
+  const entries = [];
+  const links = [];
+  const dir = (count) => {
+    const d = { at: 0, buf: Buffer.alloc(16 + count * 8) };
+    d.buf.writeUInt16LE(count, 14);
+    dirs.push(d);
+    return d;
+  };
+  const root = dir(types.length);
+  types.forEach(([type, items], ti) => {
+    const typeDir = dir(items.length);
+    links.push([root, ti, type, typeDir]);
+    items.forEach((item, ii) => {
+      const nameDir = dir(1);
+      links.push([typeDir, ii, item.id, nameDir]);
+      const entry = { at: 0, data: item.data, dataAt: 0 };
+      entries.push(entry);
+      links.push([nameDir, 0, 1033, entry]);
+    });
+  });
+  let at = 0;
+  for (const d of dirs) {
+    d.at = at;
+    at += d.buf.length;
+  }
+  for (const e of entries) {
+    e.at = at;
+    at += 16;
+  }
+  for (const e of entries) {
+    e.dataAt = at;
+    at = align4(at + e.data.length);
+  }
+  const rsrc = Buffer.alloc(at);
+  for (const [parent, index, id, child] of links) {
+    parent.buf.writeUInt32LE(id, 16 + index * 8);
+    parent.buf.writeUInt32LE(child.buf ? (child.at | 0x80000000) >>> 0 : child.at, 16 + index * 8 + 4);
+  }
+  for (const d of dirs) d.buf.copy(rsrc, d.at);
+  for (const e of entries) {
+    rsrc.writeUInt32LE(RVA + e.dataAt, e.at);
+    rsrc.writeUInt32LE(e.data.length, e.at + 4);
+    e.data.copy(rsrc, e.dataAt);
+  }
+  const pe = Buffer.alloc(0x200 + rsrc.length);
+  pe.write("MZ", 0, "latin1");
+  pe.writeUInt32LE(0x40, 0x3c);
+  pe.write("PE\u0000\u0000", 0x40, "latin1");
+  pe.writeUInt16LE(1, 0x46); // one section
+  pe.writeUInt16LE(240, 0x54); // size of the optional header (PE32+)
+  const opt = 0x58;
+  pe.writeUInt16LE(0x20b, opt);
+  pe.writeUInt32LE(RVA, opt + 112 + 2 * 8); // data directory 2: the resource table
+  pe.writeUInt32LE(rsrc.length, opt + 112 + 2 * 8 + 4);
+  const sec = opt + 240;
+  pe.write(".rsrc", sec, "latin1");
+  pe.writeUInt32LE(rsrc.length, sec + 8);
+  pe.writeUInt32LE(RVA, sec + 12);
+  pe.writeUInt32LE(rsrc.length, sec + 16);
+  pe.writeUInt32LE(0x200, sec + 20);
+  rsrc.copy(pe, 0x200);
+  return pe;
+}
+function icoWith(images) {
+  const head = Buffer.alloc(6 + images.length * 16);
+  head.writeUInt16LE(1, 2);
+  head.writeUInt16LE(images.length, 4);
+  let at = head.length;
+  images.forEach((img, i) => {
+    const e = 6 + i * 16;
+    head[e] = head[e + 1] = 16 * (i + 1);
+    head.writeUInt32LE(img.length, e + 8);
+    head.writeUInt32LE(at, e + 12);
+    at += img.length;
+  });
+  return Buffer.concat([head, ...images]);
+}
+const ICON_IMAGES = [Buffer.from("first icon image"), Buffer.from("second, larger icon image")];
+const EXE_STRINGS = { CompanyName: "Nexum", FileDescription: "Nexum", FileVersion: "1.2.0", LegalCopyright: "Copyright © 2026 Nexum", ProductName: "Nexum", ProductVersion: "1.2.0" };
+const EXE_EXPECTED = { ProductName: "Nexum", FileDescription: "Nexum", CompanyName: "Nexum", LegalCopyright: "Copyright © 2026 Nexum" };
+test("check-installer --built: reads the icon and the file properties of an exe", () => {
+  const exe = peWithResources({ images: ICON_IMAGES, strings: EXE_STRINGS });
+  const pe = readPe(exe);
+  eq(pe.version, EXE_STRINGS, "version strings");
+  eq(pe.icons.map((i) => i.sha256), readIco(icoWith(ICON_IMAGES)).map((i) => i.sha256), "icon images");
+  eq(checkExeProperties(exe, icoWith(ICON_IMAGES), EXE_EXPECTED), [], "findings");
+});
+for (const [name, exe, re] of [
+  ["another icon", peWithResources({ images: [Buffer.from("stock NSIS icon")], strings: EXE_STRINGS }), /its icon is not src-tauri\/icons\/icon\.ico/],
+  ["a missing company name", peWithResources({ images: ICON_IMAGES, strings: { ...EXE_STRINGS, CompanyName: undefined } }), /file property CompanyName/],
+  ["another copyright line", peWithResources({ images: ICON_IMAGES, strings: { ...EXE_STRINGS, LegalCopyright: "Copyright (c) 2026 Nexum" } }), /file property LegalCopyright/],
+  ["an empty version", peWithResources({ images: ICON_IMAGES, strings: { ...EXE_STRINGS, ProductVersion: "" } }), /file property ProductVersion/],
+  ["a file that is not a program", Buffer.from("MZ not a program".padEnd(80, " ")), /could not be read/],
+]) {
+  test(`check-installer --built: fails on ${name}`, () => {
+    const problems = checkExeProperties(exe, icoWith(ICON_IMAGES), EXE_EXPECTED);
+    ok(problems.some((p) => re.test(p)), `message not found in: ${JSON.stringify(problems)}`);
+  });
+}
+
+// ------------------------------------------------------------------ check-copy
 
 const copyTree = (extra = {}) => ({
   "src-frontend/a.tsx": 'export const A = () => <p title="Not available right now">Sensors</p>;\nexport const id = "agent-status";\nif (x === "agent offline") {}\n',
